@@ -178,6 +178,7 @@ function toProfessorLetterView(letter) {
     dateFrom: letter.absence_start,
     dateTo: letter.absence_end,
     reason: letter.reason,
+    parentContact: letter.contact?.parent_guardian_phone || '',
     submitted: letter.submitted_at,
     status: 'Approved',
     approvedAt: letter.decided_at,
@@ -1902,6 +1903,7 @@ export default function App() {
                       <p className="student-data-error" role="alert">Student identity could not be loaded: {professorStudentIdentityError}</p>
                       <button className="secondary" type="button" onClick={retryProfessorStudentIdentity}>Retry identity lookup</button>
                     </div>}
+                    <Detail label="Parent/guardian phone" value={activeLetter?.parentContact} />
                     <Detail label="Course / section" value={activeLetter?.course} />
                     <div><div className="detail-label">Status</div><div className="detail-value"><Status value="Approved" /></div></div>
                     <Detail label="Absence dates" value={dateRange(activeLetter)} />
