@@ -8,7 +8,7 @@ import {
   decryptProfile,
   encryptText,
 } from '../api/_lib/secure-data.js';
-import { getDeanEvidence, getDeanLetters } from '../api/secure-data.js';
+import secureDataHandler, { getDeanEvidence, getDeanLetters } from '../api/secure-data.js';
 import { decryptValue, EncryptionError } from '../api/_lib/encryption.js';
 import { createStudentNumberIndex } from '../api/_lib/student-number-index.js';
 
@@ -71,6 +71,83 @@ test('profile and letter field envelopes round-trip with the stored field contex
     assert.equal(readableLetter.reason, 'Medical appointment');
     assert.equal(readableLetter.dean_comment, 'Approved');
     assert.equal('reason_envelope' in readableLetter, false);
+  });
+});
+
+test('newly provisioned encrypted-only Student and Professor profiles load decrypted names', async () => {
+  await withTestKey(async () => {
+    const previousEncryptionContext = process.env.SECURITRES_ENCRYPTION_CONTEXT;
+    const previousEncryptionMode = process.env.SECURITRES_ENCRYPTION_MODE;
+    const previousSupabaseUrl = process.env.SUPABASE_URL;
+    const previousPublishableKey = process.env.SUPABASE_PUBLISHABLE_KEY;
+    const previousServiceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+    const previousFetch = globalThis.fetch;
+    process.env.SECURITRES_ENCRYPTION_CONTEXT = 'test';
+    process.env.SECURITRES_ENCRYPTION_MODE = 'strict';
+    process.env.SUPABASE_URL = 'https://supabase.test';
+    process.env.SUPABASE_PUBLISHABLE_KEY = 'test-publishable-key';
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'test-service-role-key';
+
+    let activeProfile;
+    globalThis.fetch = async (input) => {
+      const url = new URL(typeof input === 'string' ? input : input.url);
+      if (url.pathname === '/auth/v1/user') {
+        return Response.json({ id: activeProfile.id });
+      }
+      if (url.pathname === '/rest/v1/profiles') {
+        return Response.json(activeProfile);
+      }
+      throw new Error(`Unexpected Supabase request: ${url.pathname}`);
+    };
+
+    try {
+      for (const [id, role, fullName, programId] of [
+        ['00000000-0000-4000-8000-000000000021', 'student', 'New Student', 'program-1'],
+        ['00000000-0000-4000-8000-000000000022', 'professor', 'New Professor', null],
+      ]) {
+        activeProfile = {
+          id,
+          role,
+          program_id: programId,
+          full_name: null,
+          full_name_envelope: encryptText(fullName, 'profiles', id, 'full_name'),
+          student_number: null,
+          student_number_envelope: null,
+          student_number_index: null,
+          program: null,
+          program_envelope: null,
+        };
+        const response = {
+          statusCode: 200,
+          headers: new Map(),
+          setHeader(name, value) { this.headers.set(name.toLowerCase(), value); },
+          status(code) { this.statusCode = code; return this; },
+          json(body) { this.body = body; return this; },
+        };
+
+        await secureDataHandler({
+          method: 'GET',
+          query: { action: 'profile' },
+          headers: { authorization: 'Bearer test-access-token' },
+        }, response);
+
+        assert.equal(response.statusCode, 200);
+        assert.equal(response.body.role, role);
+        assert.equal(response.body.full_name, fullName);
+      }
+    } finally {
+      globalThis.fetch = previousFetch;
+      if (previousEncryptionContext === undefined) delete process.env.SECURITRES_ENCRYPTION_CONTEXT;
+      else process.env.SECURITRES_ENCRYPTION_CONTEXT = previousEncryptionContext;
+      if (previousEncryptionMode === undefined) delete process.env.SECURITRES_ENCRYPTION_MODE;
+      else process.env.SECURITRES_ENCRYPTION_MODE = previousEncryptionMode;
+      if (previousSupabaseUrl === undefined) delete process.env.SUPABASE_URL;
+      else process.env.SUPABASE_URL = previousSupabaseUrl;
+      if (previousPublishableKey === undefined) delete process.env.SUPABASE_PUBLISHABLE_KEY;
+      else process.env.SUPABASE_PUBLISHABLE_KEY = previousPublishableKey;
+      if (previousServiceRoleKey === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+      else process.env.SUPABASE_SERVICE_ROLE_KEY = previousServiceRoleKey;
+    }
   });
 });
 

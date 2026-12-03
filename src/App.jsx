@@ -39,6 +39,7 @@ import {
   updateProfessorIdentityState,
 } from './utils/professorIdentityState.js';
 import { ProfessorIdentityCell } from './components/ProfessorIdentityCell.js';
+import { RegistrationWorkspace } from './components/RegistrationWorkspace.jsx';
 
 const STORAGE_KEYS = {
   letters: 'ua-excuse-letters-v1',
@@ -1621,7 +1622,7 @@ export default function App() {
           <div className="brand"><img className="brand-mark" src={logo} alt="University of the Assumption seal" /><div><div className="brand-name">University of the<br />Assumption</div><div className="brand-sub">Pampanga · Student Affairs</div></div></div>
           <div className="side-label">Workspace</div>
           <nav className="nav" aria-label="Main navigation">
-            {[['dashboard', 'OV', 'Overview'], ['letters', 'EL', roleCopy[6]], ...(profileRole === 'student' ? [['history', 'HI', 'Letter history']] : profileRole === 'dean' ? [['history', 'HI', 'Letter History']] : [])].map(([key, icon, label]) => (
+            {[['dashboard', 'OV', 'Overview'], ['letters', 'EL', roleCopy[6]], ...(profileRole === 'student' ? [['history', 'HI', 'Letter history']] : profileRole === 'dean' ? [['history', 'HI', 'Letter History']] : []), ...(profileRole === 'dean' || profileRole === 'professor' ? [['registration', 'RG', 'Registration']] : [])].map(([key, icon, label]) => (
               <button className={screen === key || (screen === 'submit' && key === 'letters') ? 'active' : ''} data-screen={key} key={key} onClick={() => navigate(key)} type="button">
                 <span className="nav-icon">{icon}</span>{label}{key === 'letters' && <span className="nav-count">{pendingCount}</span>}
               </button>
@@ -1631,7 +1632,7 @@ export default function App() {
         </aside>
         <main>
           <header className="topbar">
-            <div className="crumb">Student Affairs <span aria-hidden="true">/</span> <b>{({ dashboard: 'Overview', letters: roleCopy[4], history: 'Letter history', submit: 'New submission' })[screen]}</b></div>
+            <div className="crumb">Student Affairs <span aria-hidden="true">/</span> <b>{({ dashboard: 'Overview', letters: roleCopy[4], history: 'Letter history', submit: 'New submission', registration: 'Registration' })[screen]}</b></div>
             <div className="top-actions"><div className="user-chip"><div className="avatar">{displayInitials}</div><div><div className="user-name">{displayName}</div><div className="user-role">{profileRole} profile</div></div></div><button className="secondary" onClick={logout} disabled={signingOut} type="button">{signingOut ? 'Signing out…' : 'Sign out'}</button></div>
           </header>
           {authError && <p className="login-error auth-notice" role="alert">{authError}</p>}
@@ -1749,6 +1750,7 @@ export default function App() {
                 <LetterTable items={historyLetters} mode={profileRole === 'student' ? 'student' : 'history'} profileRole={profileRole} onOpen={openLetter} emptyText={profileRole === 'dean' ? deanLettersStatus === 'loading' ? 'Loading letters…' : deanLettersStatus === 'error' ? 'Letter history could not be loaded.' : 'No letters match this view.' : profileRole === 'student' && studentLettersStatus === 'loading' ? 'Loading your letters…' : profileRole === 'student' && studentLettersStatus === 'error' ? studentLettersError : 'No letters to show yet.'} />
               </section>
             </section>}
+            {screen === 'registration' && (profileRole === 'dean' || profileRole === 'professor') && <RegistrationWorkspace role={profileRole} />}
             {screen === 'submit' && profileRole === 'student' && <section className="screen active"><div className="page-heading"><div><div className="eyebrow">Student services · New request</div><h1>Submit an excuse letter</h1><p className="subtitle">Choose an enrolled course and enter the dates and reason for your absence.</p></div></div>
               <div className="letter-layout">
                 <form className="panel form-panel" onSubmit={handleSubmitLetter}>
