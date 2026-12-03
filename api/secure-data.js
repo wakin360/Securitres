@@ -239,7 +239,7 @@ async function getDeanEvidenceSignedUrl(supabase, userSupabase, deanId, evidence
   return data.signedUrl;
 }
 
-async function getProfessorLetters(supabase, professorId, letterId) {
+export async function getProfessorLetters(supabase, professorId, letterId) {
   const { data: courses, error: coursesError } = await supabase
     .from('course_offerings')
     .select(courseFields)
@@ -254,7 +254,10 @@ async function getProfessorLetters(supabase, professorId, letterId) {
       absence_end, absence_end_envelope,
       reason, reason_envelope,
       status, submitted_at, decided_at,
-      course:course_offerings!excuse_letters_course_id_fkey (${courseFields})
+      course:course_offerings!excuse_letters_course_id_fkey (${courseFields}),
+      contact:excuse_letter_contacts!excuse_letter_contacts_letter_id_fkey (
+        parent_guardian_phone, parent_guardian_phone_envelope
+      )
     `;
     const { data, error } = await supabase
       .from('excuse_letters')
@@ -262,7 +265,9 @@ async function getProfessorLetters(supabase, professorId, letterId) {
       .eq('id', letter.id)
       .single();
     if (error) throw error;
-    return decryptLetter(data, false);
+    const result = decryptLetter(data, false);
+    result.contact = decryptContact(data.contact, letter.id);
+    return result;
   }
   if (!courseIds.length) return [];
 

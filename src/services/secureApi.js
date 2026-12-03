@@ -1,6 +1,6 @@
 import { getSupabaseClient } from '../lib/supabase.js';
 
-async function request(path, options) {
+export async function requestSecureApi(path, options) {
   const client = getSupabaseClient();
   const { data: { session }, error: sessionError } = await client.auth.getSession();
   if (sessionError) throw sessionError;
@@ -30,11 +30,11 @@ async function request(path, options) {
 
 export function getSecureData(action, params = {}) {
   const query = new URLSearchParams({ action, ...params });
-  return request(`/api/secure-data?${query}`, { method: 'GET' });
+  return requestSecureApi(`/api/secure-data?${query}`, { method: 'GET' });
 }
 
 export function postSecureData(action, data = {}) {
-  return request('/api/secure-data', {
+  return requestSecureApi('/api/secure-data', {
     method: 'POST',
     body: JSON.stringify({ ...data, action }),
   });

@@ -100,6 +100,15 @@ test('secure-data route reaches its existing authentication guard without a brow
   assert.deepEqual(req.query.tag, ['one', 'two']);
 });
 
+test('registration route reaches the same server-side authentication guard', async () => {
+  const result = await invoke(
+    createMiddleware(),
+    createRequest('GET', '/api/registration?action=options'),
+  );
+  assert.equal(result.res.statusCode, 401);
+  assert.deepEqual(JSON.parse(result.res.body), { error: 'Sign in to continue.' });
+});
+
 test('JSON request bodies are parsed before the existing handler runs', async () => {
   const body = { letterId: '00000000-0000-4000-8000-000000000001' };
   const req = Readable.from([JSON.stringify(body)]);

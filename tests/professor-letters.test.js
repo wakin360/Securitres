@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import test from 'node:test';
 import { ProfessorIdentityCell } from '../src/components/ProfessorIdentityCell.js';
+import { ApiError, encryptText } from '../api/_lib/secure-data.js';
+import { getProfessorLetters } from '../api/secure-data.js';
 
+const secureDataApiSource = await readFile(new URL('../api/secure-data.js', import.meta.url), 'utf8');
 const professorServiceSource = await readFile(new URL('../src/services/professorLetters.js', import.meta.url), 'utf8');
 const supabaseModuleUrl = `data:text/javascript,${encodeURIComponent("export function getSupabaseClient() { throw new Error('Use a test client.'); }")}`;
 const secureApiModuleUrl = `data:text/javascript,${encodeURIComponent("export function getSecureData() { throw new Error('Inject a test secure-data request.'); }")}`;
@@ -33,6 +37,98 @@ const approvedLetter = {
   decided_at: '2026-10-13T10:00:00Z',
   course: { id: courseA.id, course_code: courseA.course_code, course_name: courseA.course_name, section: courseA.section },
 };
+
+const encryptionEnvironmentNames = [
+  'VERCEL_ENV',
+  'NODE_ENV',
+  'SECURITRES_ENCRYPTION_CONTEXT',
+  'SECURITRES_ENCRYPTION_MODE',
+  'SECURITRES_KEK_ACTIVE_VERSION',
+  'SECURITRES_KEK_V1_B64URL',
+];
+
+async function withTestEncryptionKey(run) {
+  const previous = new Map(encryptionEnvironmentNames.map((name) => [name, process.env[name]]));
+  delete process.env.VERCEL_ENV;
+  delete process.env.SECURITRES_ENCRYPTION_CONTEXT;
+  process.env.NODE_ENV = 'test';
+  process.env.SECURITRES_ENCRYPTION_MODE = 'legacy';
+  process.env.SECURITRES_KEK_ACTIVE_VERSION = '1';
+  process.env.SECURITRES_KEK_V1_B64URL = randomBytes(32).toString('base64url');
+  try {
+    await run();
+  } finally {
+    for (const [name, value] of previous) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  }
+}
+
+function makeProfessorApiClient({ letters, courses = [courseA] }) {
+  const queries = [];
+  const client = {
+    from(table) {
+      const request = { table, selection: '', filters: [], inFilters: [], range: null };
+      queries.push(request);
+      const builder = {
+        select(selection) { request.selection = selection; return builder; },
+        eq(column, value) { request.filters.push({ column, value }); return builder; },
+        in(column, values) { request.inFilters.push({ column, values }); return builder; },
+        order() { return builder; },
+        range(from, to) { request.range = [from, to]; return builder; },
+        maybeSingle() {
+          return execute().then(({ data, error }) => ({ data: data?.[0] ?? null, error }));
+        },
+        single() {
+          return execute().then(({ data, error }) => ({ data: data?.[0] ?? null, error }));
+        },
+        then(resolve, reject) { return execute().then(resolve, reject); },
+      };
+
+      async function execute() {
+        let rows = table === 'course_offerings' ? courses : table === 'excuse_letters' ? letters : [];
+        rows = rows.filter((row) => request.filters.every(({ column, value }) => row[column] === value));
+        rows = rows.filter((row) => request.inFilters.every(({ column, values }) => values.includes(row[column])));
+        if (request.range) rows = rows.slice(request.range[0], request.range[1] + 1);
+        rows = rows.map((row) => {
+          const projected = { ...row };
+          if (!request.selection.includes('contact:')) delete projected.contact;
+          if (!request.selection.includes('course:')) delete projected.course;
+          return projected;
+        });
+        return { data: rows, error: null };
+      }
+
+      return builder;
+    },
+  };
+  return { client, queries };
+}
+
+function makeProfessorApiLetter({ id, course = courseA, status = 'approved' }) {
+  return {
+    ...approvedLetter,
+    id,
+    course_id: course.id,
+    status,
+    course: {
+      id: course.id,
+      course_code: course.course_code,
+      course_name: course.course_name,
+      section: course.section,
+    },
+    contact: {
+      parent_guardian_phone: null,
+      parent_guardian_phone_envelope: encryptText(
+        '555-0101',
+        'excuse_letter_contacts',
+        id,
+        'parent_guardian_phone',
+      ),
+    },
+  };
+}
 
 function makeClient({
   role = 'professor',
@@ -94,6 +190,73 @@ function makeClient({
     service: createProfessorLetterService(() => client, requestSecureData),
   };
 }
+
+test('Professor detail returns the decrypted contact after assigned-course authorization', async () => {
+  await withTestEncryptionKey(async () => {
+    const letter = makeProfessorApiLetter({ id: 'letter-professor-detail' });
+    const { client, queries } = makeProfessorApiClient({ letters: [letter] });
+
+    const result = await getProfessorLetters(client, professorId, letter.id);
+
+    assert.equal(result.contact.parent_guardian_phone, '555-0101');
+    assert.equal('parent_guardian_phone_envelope' in result.contact, false);
+    const contactSelectionIndex = queries.findIndex(
+      (query) => query.table === 'excuse_letters' && query.selection.includes('contact:'),
+    );
+    const courseAuthorizationIndex = queries.findIndex(
+      (query) => query.table === 'course_offerings'
+        && query.filters.some(({ column, value }) => column === 'professor_id' && value === professorId),
+    );
+    assert.ok(contactSelectionIndex > courseAuthorizationIndex);
+  });
+});
+
+test('Professor detail endpoint enforces the authenticated Professor role before reading letters', () => {
+  assert.match(
+    secureDataApiSource,
+    /if \(action === 'professor-letters'\) \{\s*requireRole\(profile, 'professor'\);\s*return sendJson\(res, 200, await getProfessorLetters\(supabase, user\.id, letterId\)\);/,
+  );
+});
+
+test('Professor detail does not return contact for another Professor course', async () => {
+  await withTestEncryptionKey(async () => {
+    const otherCourse = { ...courseB };
+    const letter = makeProfessorApiLetter({ id: 'letter-other-professor', course: otherCourse });
+    const { client, queries } = makeProfessorApiClient({ letters: [letter] });
+
+    await assert.rejects(
+      getProfessorLetters(client, professorId, letter.id),
+      (error) => error instanceof ApiError && error.status === 404,
+    );
+    assert.equal(queries.some((query) => query.selection.includes('contact:')), false);
+  });
+});
+
+test('Professor detail does not return contact for a non-approved letter', async () => {
+  await withTestEncryptionKey(async () => {
+    const letter = makeProfessorApiLetter({ id: 'letter-pending', status: 'pending' });
+    const { client, queries } = makeProfessorApiClient({ letters: [letter] });
+
+    await assert.rejects(
+      getProfessorLetters(client, professorId, letter.id),
+      (error) => error instanceof ApiError && error.status === 404,
+    );
+    assert.equal(queries.some((query) => query.selection.includes('contact:')), false);
+  });
+});
+
+test('Professor letter list omits contact data', async () => {
+  await withTestEncryptionKey(async () => {
+    const letter = makeProfessorApiLetter({ id: 'letter-professor-list' });
+    const { client, queries } = makeProfessorApiClient({ letters: [letter] });
+
+    const result = await getProfessorLetters(client, professorId);
+
+    assert.equal(result.length, 1);
+    assert.equal('contact' in result[0], false);
+    assert.equal(queries.some((query) => query.selection.includes('contact:')), false);
+  });
+});
 
 test('Professor service loads only the authenticated Professor course assignments', async () => {
   const { service, queries } = makeClient({
@@ -455,6 +618,9 @@ test('Professor UI has explicit loading, failure, empty, read-only, and identity
   const identityState = await readFile(new URL('../src/utils/professorIdentityState.js', import.meta.url), 'utf8');
   const service = await readFile(new URL('../src/services/professorLetters.js', import.meta.url), 'utf8');
   const styles = await readFile(new URL('../src/styles.css', import.meta.url), 'utf8');
+  const professorModalStart = app.indexOf(') : professorDetailOpen ? (');
+  const professorModalEnd = app.indexOf(') : activeLetter && (', professorModalStart);
+  assert.ok(professorModalStart >= 0 && professorModalEnd > professorModalStart);
 
   assert.match(app, /Loading assigned courses/);
   assert.match(app, /Loading approved letters/);
@@ -492,6 +658,11 @@ test('Professor UI has explicit loading, failure, empty, read-only, and identity
   assert.match(styles, /\.professor-table-wrap \{ max-width: 100%; \}/);
   assert.match(styles, /\.professor-letters-table \{ min-width: 980px; table-layout: fixed; \}/);
   assert.match(app, /Read-only view\. Decisions remain with the Dean/);
+  assert.match(app, /parentContact: letter\.contact\?\.parent_guardian_phone \|\| ''/);
+  assert.match(
+    app.slice(professorModalStart, professorModalEnd),
+    /<Detail label="Parent\/guardian phone" value=\{activeLetter\?\.parentContact\} \/>/,
+  );
   assert.match(app, /getProfessorLetterDetails\(id\)/);
   assert.match(app, /getProfessorLetterStudentIdentity\(letterId\)/);
   assert.doesNotMatch(service, /\.from\(['"]profiles['"]\)\s*\.select\(['"][^'"]*(?:full_name|student_number)/);

@@ -17,6 +17,7 @@ const serverEnvironmentKeys = [
 ];
 const localApiRoutes = new Map([
   ['/api/secure-data', fileURLToPath(new URL('./api/secure-data.js', import.meta.url))],
+  ['/api/registration', fileURLToPath(new URL('./api/registration.js', import.meta.url))],
   ['/api/notify-student-decision', fileURLToPath(new URL('./api/notify-student-decision.js', import.meta.url))],
   ['/api/send-dean-daily-digest', fileURLToPath(new URL('./api/send-dean-daily-digest.js', import.meta.url))],
 ]);
