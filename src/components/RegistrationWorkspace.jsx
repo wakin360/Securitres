@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { getRegistrationOptions, submitRegistrationAction } from '../services/registration.js';
 
 function toggleSelection(values, value) {
