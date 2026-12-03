@@ -110,3 +110,61 @@ Earlier in this session, `node --test tests/*.test.js` produced 132 passes and o
 ### Verdict
 
 **NOT READY FOR ISOLATED DATABASE TESTING.** The Phase 9B data precondition and unavailable local database tooling prevent a clean, reproducible database test in the current workspace. No confirmed exploitable vulnerability was established by static review, but deployed database and Storage security remain unverified.
+
+---
+
+# In-App Registration Security Review Addendum — 2026-12-03
+
+## Scope and conclusion
+
+Read-only review of the registration migrations, server API, React workspace, frontend service, application wiring, tests, and related Professor letter/evidence authorization. No database or live Supabase queries were run. No implementation files were changed as part of the review.
+
+No Critical issue was verified. One authorization-lifecycle concern depends on the intended effect of Professor-program revocation; one existing-Student API action has a confirmed response bug; and pending requests have limited operator recovery.
+
+## Findings
+
+| # | Severity | File | Lines | Vulnerability | Confidence |
+|---|----------|------|-------|---------------|------------|
+| 1 | 🟠 HIGH* | [20261115000000_in_app_registration_authorization.sql](supabase/migrations/20261115000000_in_app_registration_authorization.sql), [20261110130000_professor_evidence_access_and_course_rls.sql](supabase/migrations/20261110130000_professor_evidence_access_and_course_rls.sql), [20261110120000_professor_approved_letter_student_identity.sql](supabase/migrations/20261110120000_professor_approved_letter_student_identity.sql) | 414-450; 44-80, 83-140; 3-41 | Revoking Professor program authorization leaves existing course assignments, so assigned-course letter, evidence, and identity access continues. This is a security-scope concern if revocation is intended to terminate all program access; the written requirement specifically names new registration/course management, while existing Professor letter access is separately defined by assigned course. | 9/10 |
+| 2 | 🟡 MEDIUM | [registration.js](api/registration.js) | 329-350, 442-449 | Existing-Student enrollment executes its RPC, then references undeclared `res` while returning. The API reports an error even though enrollment may have committed; the action lacks a test. | 10/10 |
+| 3 | 🟡 MEDIUM | [20261115100000_in_app_user_provisioning.sql](supabase/migrations/20261115100000_in_app_user_provisioning.sql) | 64-73, 195-212, 248-253, 414-430 | A pending request is unique per email and bound to its original requester. Another authorized registrar cannot adopt or cancel it; retries are available to the original requester while their required authorization remains active, but there is no UI request-recovery or transfer workflow. | 8/10 |
+
+\*Severity is conditional on the intended revocation policy; the code fact is verified, but a violation of the explicitly stated letter-access rule is not established.
+
+### Finding 1 — Professor program revocation scope
+
+`revoke_professor_program_authorization()` records a revoked Professor/program assignment but does not update `course_offerings.professor_id`. Existing course/enrollment access, approved-letter evidence/Storage access, and the approved-letter student-identity function use the current course assignment (and approved status where relevant), not an active Professor/program assignment. Thus, a revoked Professor can still read approved letters and permitted evidence for courses that remain assigned to them.
+
+New registration, course-management, and enrollment RPCs do check active program authorization. The requirements also say to preserve Professor access to approved letters for assigned courses. Decide whether revocation removes only registration/course-management permissions or also ends existing assigned-course access. Do not treat this as a confirmed policy violation until that boundary is clarified.
+
+### Finding 2 — Existing-Student enrollment response
+
+`handleExistingStudentEnrollment()` accepts no response object, but calls `sendJson(res, ...)`; the dispatcher also does not pass `res`. The database enrollment call happens first. This causes a failed API response after a potentially successful write, making the UI report failure and retries misleading even though duplicate enrollment is protected by the database constraint.
+
+### Finding 3 — Pending-registration recovery ownership
+
+The pending-email unique index prevents parallel requests for the same normalized email. `prepare_registration_request`, completion, and cancellation are requester-bound. The original registrar can retry a pending request and selections are revalidated, but a different authorized registrar cannot take over a request after its owner becomes unavailable or loses program authorization. There is no request-list or recovery interface in the reviewed UI.
+
+## Other reviewed controls
+
+- One active Dean per program is preflighted and enforced by a partial unique index on active assignments.
+- Dean mutations check the caller's active program scope; the authorization row is locked during operations. The new mutation RPCs do not trust browser-supplied roles or Dean/Professor IDs for caller authority.
+- Professor program grants are separate from course ownership. Course creation/reassignment checks both Dean scope and the target Professor's active program authorization. Enrollment validates each course against the caller's assignment and active program scope.
+- Student role is set by the database flow. Existing Dean/Professor accounts are rejected for Student registration. Existing Student enrollment does not rewrite the home program; cross-program enrollment is allowed only when each selected course is independently authorized.
+- Auth identity/email and a request marker are checked during completion. Retries reuse the pending request; unique Auth email and duplicate-safe enrollment protect against common retry races. Invitation metadata carries the request marker, not the name.
+- The new migrations do not weaken existing RLS or alter Dean letter decisions, evidence storage policies, encryption helpers, or parent/guardian contact handling.
+- `course_offerings.program_id` remains nullable and unmapped courses are excluded/rejected by new registration/course operations. This is fail-closed but leaves rollout dependent on authoritative course mappings.
+- The new PostgreSQL behavior was not executed. Effective live grants, RLS, triggers, migration preconditions, and concurrent lock behavior remain unverified.
+
+## Missing tests
+
+- Exercise the `enroll-existing-student` route and assert its success/error response.
+- Run real database tests for Dean uniqueness, authorization revocation versus in-flight mutations, course reassignment versus enrollment, duplicate requests, and duplicate enrollments.
+- Test the intended effects of Professor program revocation across course/enrollment reads, letters, identity, evidence, and signed URLs.
+- Test invitation-success/database-failure recovery, retries after authorization changes, and recovery when the original registrar is unavailable.
+- Test existing Student cross-program enrollment and home-program preservation with actual PostgreSQL transactions.
+- The registration API tests use mocks and the migration tests inspect SQL source. They are not database integration tests.
+
+## Proceeding to isolated Supabase testing
+
+Do not treat this implementation as deployment-ready. A disposable Supabase project with synthetic fixtures is appropriate for integration testing after the existing-Student API action is corrected or explicitly excluded, the Professor revocation boundary is decided, and course mappings are authoritatively prepared. Do not apply these migrations to production or shared data as part of this review.
