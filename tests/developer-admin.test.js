@@ -13,7 +13,7 @@ const courseId = '44444444-4444-4444-8444-444444444444';
 const confirmed = '2026-12-01T00:00:00Z';
 
 const read = (path) => readFile(new URL(path, import.meta.url), 'utf8');
-const migration = await read('../supabase/migrations/20261207120000_developer_admin_course_management.sql');
+const migration = await read('../supabase/migrations/20261206191106_developer_admin_course_management.sql');
 
 function makeRes() {
   const res = { statusCode: 0, body: undefined, headers: {} };

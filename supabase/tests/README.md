@@ -147,7 +147,7 @@ invitation, never the request · re-checks the inviting Professor's program auth
 completion · cannot take over an existing or non-blank account · a new invitation replaces a
 pending one · student-number uniqueness enforced · no table access for signed-in users.
 
-## Developer page (20261207120000)
+## Developer page (20261206191106)
 
 Course and Professor setup moved from the Dean's Registration screen to `/admin`. Deans no longer
 see a Registration tab, and the six Dean course/program functions are revoked from `authenticated`.
