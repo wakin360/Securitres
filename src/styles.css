@@ -425,3 +425,58 @@ tbody tr:hover { background: #fbfcfa; }
 .password-toggle:focus-visible { outline: 2px solid #6b88b5; outline-offset: 1px; }
 .password-toggle:disabled { cursor: default; opacity: .5; }
 .login-forgot { display: inline-block; margin-top: 10px; font-size: 11px; color: var(--forest); }
+.admin-table-wrap { overflow-x: auto; }
+.admin-muted { color: var(--muted); }
+.admin-subgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; margin-top: 14px; }
+.admin-card { display: grid; gap: 10px; align-content: start; grid-template-columns: 1fr; border: 1px solid var(--line); border-radius: 8px; padding: 14px; background: #fafbf8; }
+.admin-card h3 { margin: 0; font-size: 13px; }
+.admin-card .field input, .admin-card .field select { width: 100%; box-sizing: border-box; }
+.admin-form .field select, .admin-inline select { border: 1px solid #dfe5dd; border-radius: 4px; background: #fff; padding: 9px; font-size: 12px; }
+@media (max-width: 720px) {
+  .admin-shell { padding: 16px 10px 40px; }
+  .admin-header { align-items: flex-start; }
+  .admin-header-actions { width: 100%; justify-content: space-between; flex-wrap: wrap; overflow-wrap: anywhere; }
+  .admin-panel { padding: 14px 12px; }
+  .admin-table-stack thead { display: none; }
+  .admin-table-stack, .admin-table-stack tbody, .admin-table-stack tr, .admin-table-stack td { display: block; width: 100%; box-sizing: border-box; }
+  .admin-table-stack tr { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin-bottom: 10px; }
+  .admin-table-stack td { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 8px; align-items: center; border-bottom: 0; padding: 5px 0; overflow-wrap: anywhere; white-space: normal; }
+  .admin-table-stack td::before { content: attr(data-label); font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .4px; color: var(--muted); }
+  .admin-table-stack td[colspan] { display: block; }
+  .admin-table-stack td[colspan]::before { content: none; }
+  .admin-inline { flex-wrap: wrap; }
+  .admin-inline select { min-width: 0; flex: 1 1 160px; }
+  .admin-form { grid-template-columns: 1fr; }
+}
+/* Phones: letter tables become stacked cards (each cell shows its column name). */
+@media (max-width: 780px) {
+  .table-wrap { overflow-x: visible; }
+  .table-wrap table, .table-wrap tbody, .table-wrap tr, .table-wrap td { display: block; width: 100%; min-width: 0; box-sizing: border-box; }
+  .table-wrap table { table-layout: auto; white-space: normal; }
+  .table-wrap thead { display: none; }
+  .table-wrap tbody { padding: 10px; }
+  .table-wrap tr { border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; margin-bottom: 10px; background: #fff; }
+  .table-wrap tbody tr:last-child { margin-bottom: 0; }
+  .table-wrap td, .student-dashboard-table td, .professor-letters-table td { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: 10px; align-items: start; padding: 7px 0; border-bottom: 1px solid #f0f2ee; white-space: normal; overflow-wrap: anywhere; font-size: 12px; }
+  .table-wrap td::before { content: attr(data-label); color: var(--muted); font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .5px; padding-top: 2px; }
+  .table-wrap td.table-action { display: block; border-bottom: 0; padding-top: 10px; }
+  .table-wrap td.table-action::before { content: none; }
+  .table-wrap td.table-action .review-link { display: block; width: 100%; text-align: center; padding: 9px; border: 1px solid var(--line); border-radius: 6px; }
+  .table-wrap .student-reason { max-width: none; -webkit-line-clamp: 3; }
+  .panel-head { flex-wrap: wrap; }
+  .table-tools { flex-wrap: wrap; width: 100%; }
+  .table-tools .search { flex: 1 1 140px; width: auto; }
+  .table-tools .filter { flex: 1 1 120px; max-width: none; }
+  .topbar { gap: 10px; }
+  .crumb { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .modal-backdrop { padding: 10px; }
+  .modal-head, .modal-content, .modal-actions { padding-left: 16px; padding-right: 16px; }
+}
+.invitations-heading { margin-top: 22px; padding-top: 16px; border-top: 1px solid var(--line); }
+.invitation-list li { font-size: 12px; padding: 8px 0; border-bottom: 1px solid #f0f2ee; }
+.invitation-list li:last-child { border-bottom: 0; }
+.invitation-list li strong { overflow-wrap: anywhere; min-width: 0; }
+@media (max-width: 780px) {
+  .table-wrap td > .status { justify-self: start; }
+  .invitation-list li strong { flex-basis: 100%; }
+}

@@ -78,37 +78,57 @@ function professorName(professor, decrypt) {
   }
 }
 
+function person(row, decrypt) {
+  return {
+    id: row.id,
+    email: row.email || '',
+    fullName: professorName(row, decrypt),
+    programIds: row.program_ids || [],
+  };
+}
+
 async function handleOverview(res, service, decrypt) {
   const data = await callRpc(service, 'admin_overview', {});
-  const professors = (data?.professors || []).map((professor) => ({
-    id: professor.id,
-    email: professor.email || '',
-    fullName: professorName(professor, decrypt),
-    programIds: professor.program_ids || [],
-  }));
   return sendJson(res, 200, {
-    programs: data?.programs || [],
+    programs: (data?.programs || []).map((program) => ({
+      id: program.id,
+      canonical_name: program.canonical_name,
+      dean_id: program.dean_id || null,
+      courses: program.courses || 0,
+      students: program.students || 0,
+      pending_dean_invitation: program.pending_dean_invitation || null,
+    })),
     courses: data?.courses || [],
-    professors,
+    professors: (data?.professors || []).map((row) => person(row, decrypt)),
+    deans: (data?.deans || []).map((row) => person(row, decrypt)),
   });
 }
 
-async function handleInviteProfessor(body, res, service, sendEmail, env) {
+// Professor invitations have no program; Dean invitations are for one program without a Dean.
+async function handleInvite(role, body, res, service, sendEmail, env, actor) {
   const email = normalizeEmail(body?.email);
   if (!env.APP_URL) throw new ApiError(503, 'APP_URL is not configured.');
   const origin = getAppOrigin(env.APP_URL);
   const token = createInvitationToken();
-  const { data, error } = await service.rpc('create_professor_invitation', {
-    p_token_hash: hashInvitationToken(token),
-    p_email: email,
-  });
-  if (error?.code === '23505') throw new ApiError(409, 'An account already exists for this e-mail address.');
+  const programId = role === 'dean' ? requireUuid(body?.programId, 'program') : null;
+  const { data, error } = role === 'dean'
+    ? await service.rpc('create_dean_invitation', {
+      p_actor_id: actor, p_token_hash: hashInvitationToken(token), p_email: email, p_program_id: programId,
+    })
+    : await service.rpc('create_professor_invitation', {
+      p_token_hash: hashInvitationToken(token), p_email: email,
+    });
   if (error) mapRpcError(error);
   const invitation = Array.isArray(data) ? data[0] : data;
   const link = buildInvitationLink(origin, token);
+  let programName = null;
+  if (programId) {
+    const overview = await callRpc(service, 'admin_overview', {});
+    programName = (overview?.programs || []).find((program) => program.id === programId)?.canonical_name || null;
+  }
   try {
     await sendEmail({
-      to: invitation.email, role: 'professor', programName: null, link, expiresAt: invitation.expires_at,
+      to: invitation.email, role, programName, link, expiresAt: invitation.expires_at,
     });
     await service.rpc('record_account_invitation_email', {
       p_invitation_id: invitation.id, p_sent: true, p_error_code: null,
@@ -188,7 +208,31 @@ export function createAdminHandler(dependencies = {}) {
           return sendJson(res, 200, { revoked: Boolean(revoked) });
         }
         case 'invite-professor':
-          return await handleInviteProfessor(body, res, service, sendEmail, env);
+          return await handleInvite('professor', body, res, service, sendEmail, env, actor);
+        case 'invite-dean':
+          return await handleInvite('dean', body, res, service, sendEmail, env, actor);
+        case 'create-program': {
+          const programId = await callRpc(service, 'admin_create_program', {
+            p_actor_id: actor,
+            p_name: requireText(body.name, 'program name', 120),
+          });
+          return sendJson(res, 201, { programId });
+        }
+        case 'assign-dean': {
+          await callRpc(service, 'admin_assign_dean', {
+            p_actor_id: actor,
+            p_dean_id: requireUuid(body.deanId, 'Dean'),
+            p_program_id: requireUuid(body.programId, 'program'),
+          });
+          return sendJson(res, 200, { assigned: true });
+        }
+        case 'remove-dean': {
+          const removed = await callRpc(service, 'admin_remove_dean', {
+            p_actor_id: actor,
+            p_program_id: requireUuid(body.programId, 'program'),
+          });
+          return sendJson(res, 200, { removed: Boolean(removed) });
+        }
         default:
           throw new ApiError(400, 'Unknown request.');
       }

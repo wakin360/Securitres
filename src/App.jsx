@@ -304,14 +304,14 @@ function LetterTable({ items, mode, profileRole, onOpen, emptyText, professorIde
           <tbody>
             {items.map((letter) => (
               <tr key={letter.id}>
-                <td>{letter.course}</td>
-                <td>{letter.professor}</td>
-                <td>{letter.studentSection || '—'}</td>
-                <td>{dateRange(letter)}</td>
-                <td className="student-reason">{letter.reason}</td>
-                <td>{formatDate(letter.submitted)}</td>
-                <td><Status value={letter.status} /></td>
-                <td><button className="review-link" type="button" onClick={() => onOpen(letter.id)}>Details</button></td>
+                <td data-label="Course">{letter.course}</td>
+                <td data-label="Professor">{letter.professor}</td>
+                <td data-label="Your section">{letter.studentSection || '—'}</td>
+                <td data-label="Absence dates">{dateRange(letter)}</td>
+                <td data-label="Reason" className="student-reason">{letter.reason}</td>
+                <td data-label="Submitted">{formatDate(letter.submitted)}</td>
+                <td data-label="Status"><Status value={letter.status} /></td>
+                <td className="table-action"><button className="review-link" type="button" onClick={() => onOpen(letter.id)}>Details</button></td>
               </tr>
             ))}
           </tbody>
@@ -327,14 +327,14 @@ function LetterTable({ items, mode, profileRole, onOpen, emptyText, professorIde
           <tbody>
             {items.map((letter) => (
               <tr key={letter.id}>
-                <td className="professor-identity-cell"><ProfessorIdentityCell identityState={professorIdentities[letter.id]} field="full_name" letterId={letter.id} onRetry={onRetryProfessorIdentity} /></td>
-                <td className="professor-identity-cell"><ProfessorIdentityCell identityState={professorIdentities[letter.id]} field="student_number" letterId={letter.id} onRetry={onRetryProfessorIdentity} /></td>
-                <td className="professor-course-cell">{letter.course}</td>
-                <td>{letter.studentSection || '—'}</td>
-                <td>{dateRange(letter)}</td>
-                <td>{formatDate(letter.approvedAt)}</td>
-                <td><Status value={letter.status} /></td>
-                <td><button className="review-link" type="button" onClick={() => onOpen(letter.id)}>{letter.rawStatus === 'dean_approved' ? 'Review' : 'Details'}</button></td>
+                <td data-label="Student" className="professor-identity-cell"><ProfessorIdentityCell identityState={professorIdentities[letter.id]} field="full_name" letterId={letter.id} onRetry={onRetryProfessorIdentity} /></td>
+                <td data-label="Student number" className="professor-identity-cell"><ProfessorIdentityCell identityState={professorIdentities[letter.id]} field="student_number" letterId={letter.id} onRetry={onRetryProfessorIdentity} /></td>
+                <td data-label="Course" className="professor-course-cell">{letter.course}</td>
+                <td data-label="Section">{letter.studentSection || '—'}</td>
+                <td data-label="Absence dates">{dateRange(letter)}</td>
+                <td data-label="Dean approved">{formatDate(letter.approvedAt)}</td>
+                <td data-label="Status"><Status value={letter.status} /></td>
+                <td className="table-action"><button className="review-link" type="button" onClick={() => onOpen(letter.id)}>{letter.rawStatus === 'dean_approved' ? 'Review' : 'Details'}</button></td>
               </tr>
             ))}
           </tbody>
@@ -350,12 +350,12 @@ function LetterTable({ items, mode, profileRole, onOpen, emptyText, professorIde
           <tbody>
             {items.map((letter) => (
               <tr key={letter.id}>
-                <td><StudentCell letter={letter} /></td>
-                <td>{letter.course}</td>
-                <td className="student-reason">{letter.reason}</td>
-                <td>{formatDate(letter.submitted)}</td>
-                <td><Status value={letter.status === 'Disapproved' ? 'Rejected' : letter.status} /></td>
-                <td><button className="review-link" type="button" onClick={() => onOpen(letter.id)}>Details</button></td>
+                <td data-label="Student"><StudentCell letter={letter} /></td>
+                <td data-label="Course">{letter.course}</td>
+                <td data-label="Reason" className="student-reason">{letter.reason}</td>
+                <td data-label="Submitted">{formatDate(letter.submitted)}</td>
+                <td data-label="Status"><Status value={letter.status === 'Disapproved' ? 'Rejected' : letter.status} /></td>
+                <td className="table-action"><button className="review-link" type="button" onClick={() => onOpen(letter.id)}>Details</button></td>
               </tr>
             ))}
           </tbody>
@@ -380,13 +380,13 @@ function LetterTable({ items, mode, profileRole, onOpen, emptyText, professorIde
         <tbody>
           {items.map((letter) => (
             <tr key={letter.id}>
-              <td><StudentCell letter={letter} /></td>
-              {mode !== 'recent' && <td>{letter.course}</td>}
-              {mode === 'history' ? <td>{formatDate(letter.submitted)}</td> : <td>{dateRange(letter)}</td>}
-              {mode !== 'history' && <td>{formatDate(letter.submitted)}</td>}
-              <td><Status value={letter.status} /></td>
-              {mode === 'history' && <td>{letter.comment || <span className="muted-dash">—</span>}</td>}
-              <td><button className="review-link" type="button" onClick={() => onOpen(letter.id)}>{profileRole === 'dean' && letter.status === 'Pending' ? 'Review' : 'Details'}</button></td>
+              <td data-label="Student"><StudentCell letter={letter} /></td>
+              {mode !== 'recent' && <td data-label="Course">{letter.course}</td>}
+              {mode === 'history' ? <td data-label="Submitted">{formatDate(letter.submitted)}</td> : <td data-label="Absence dates">{dateRange(letter)}</td>}
+              {mode !== 'history' && <td data-label="Submitted">{formatDate(letter.submitted)}</td>}
+              <td data-label={mode === 'history' ? 'Decision' : 'Status'}><Status value={letter.status} /></td>
+              {mode === 'history' && <td data-label="Dean comment">{letter.comment || <span className="muted-dash">—</span>}</td>}
+              <td className="table-action"><button className="review-link" type="button" onClick={() => onOpen(letter.id)}>{profileRole === 'dean' && letter.status === 'Pending' ? 'Review' : 'Details'}</button></td>
             </tr>
           ))}
         </tbody>

@@ -208,3 +208,122 @@ test('every JSX file imports React', async () => {
     if (/<[A-Za-z]/.test(source)) assert.match(source, /^import React\b/m, file);
   }
 });
+
+// ---- Programs and Deans ----------------------------------------------------------------------
+const deanId = '55555555-5555-4555-8555-555555555555';
+const deanMigration = await read('../supabase/migrations/20261206200441_developer_dean_and_program_management.sql');
+
+test('the overview lists Deans and per-program counts without envelopes', async () => {
+  const { invoke } = setup({
+    rpc: {
+      admin_overview: {
+        data: {
+          programs: [{ id: programId, canonical_name: 'BS IT', dean_id: deanId, courses: 2, students: 30, pending_dean_invitation: null }],
+          courses: [],
+          professors: [],
+          deans: [{ id: deanId, email: 'dean@example.com', full_name: '', full_name_envelope: { v: 'Rita' }, program_ids: [programId] }],
+        },
+        error: null,
+      },
+    },
+  });
+  const res = await invoke('GET', undefined, { action: 'overview' });
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(res.body.programs, [{ id: programId, canonical_name: 'BS IT', dean_id: deanId, courses: 2, students: 30, pending_dean_invitation: null }]);
+  assert.deepEqual(res.body.deans, [{ id: deanId, email: 'dean@example.com', fullName: 'decrypted:Rita', programIds: [programId] }]);
+  assert.equal(JSON.stringify(res.body).includes('envelope'), false);
+});
+
+test('program and Dean actions call the service-role functions with the developer as the actor', async () => {
+  const { calls, invoke } = setup({
+    rpc: { admin_create_program: { data: programId, error: null }, admin_remove_dean: { data: true, error: null } },
+  });
+  let res = await invoke('POST', { action: 'create-program', name: '  BS Computer Science ' });
+  assert.equal(res.statusCode, 201);
+  assert.deepEqual(calls.at(-1), { name: 'admin_create_program', args: { p_actor_id: developerId, p_name: 'BS Computer Science' } });
+
+  res = await invoke('POST', { action: 'assign-dean', deanId, programId });
+  assert.equal(res.statusCode, 200);
+  assert.deepEqual(calls.at(-1), { name: 'admin_assign_dean', args: { p_actor_id: developerId, p_dean_id: deanId, p_program_id: programId } });
+
+  res = await invoke('POST', { action: 'remove-dean', programId });
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.removed, true);
+  assert.deepEqual(calls.at(-1), { name: 'admin_remove_dean', args: { p_actor_id: developerId, p_program_id: programId } });
+});
+
+test('bad program and Dean input is rejected before any database call', async () => {
+  const { calls, invoke } = setup();
+  for (const body of [
+    { action: 'create-program', name: '   ' },
+    { action: 'create-program', name: 'X'.repeat(121) },
+    { action: 'assign-dean', deanId: 'bad', programId },
+    { action: 'remove-dean', programId: 'bad' },
+    { action: 'invite-dean', email: 'dean@example.com', programId: 'bad' },
+    { action: 'invite-dean', email: 'not-an-email', programId },
+  ]) {
+    assert.equal((await invoke('POST', body)).statusCode, 400, JSON.stringify(body));
+  }
+  assert.equal(calls.length, 0);
+});
+
+test('a program that already has a Dean answers 409 with the database message', async () => {
+  const { invoke } = setup({
+    rpc: { admin_assign_dean: { data: null, error: { code: '23505', message: 'This program already has a Dean. Remove the current Dean first.' } } },
+  });
+  const res = await invoke('POST', { action: 'assign-dean', deanId, programId });
+  assert.equal(res.statusCode, 409);
+  assert.match(res.body.error, /already has a Dean/);
+});
+
+test('inviting a Dean is for one program and the e-mail names it', async () => {
+  const { calls, sent, invoke } = setup({
+    rpc: {
+      create_dean_invitation: { data: [{ id: 'inv', email: 'dean@example.com', expires_at: '2026-12-10T00:00:00Z' }], error: null },
+      admin_overview: { data: { programs: [{ id: programId, canonical_name: 'BS Information Technology' }] }, error: null },
+    },
+  });
+  const res = await invoke('POST', { action: 'invite-dean', email: 'Dean@Example.com', programId });
+  assert.equal(res.statusCode, 201);
+  assert.equal(res.body.emailed, true);
+  assert.equal(calls[0].name, 'create_dean_invitation');
+  assert.equal(calls[0].args.p_actor_id, developerId);
+  assert.equal(calls[0].args.p_email, 'dean@example.com');
+  assert.equal(calls[0].args.p_program_id, programId);
+  assert.match(calls[0].args.p_token_hash, /^[0-9a-f]{64}$/);
+  assert.equal(sent[0].role, 'dean');
+  assert.equal(sent[0].programName, 'BS Information Technology');
+});
+
+test('the Dean invitation e-mail says Dean and names the program', async () => {
+  const { buildInvitationEmail } = await import('../api/_lib/invitations.js');
+  const email = buildInvitationEmail({
+    role: 'dean', programName: 'BS Architecture', link: 'https://x.example/register.html#token=a', expiresAt: '2026-12-10T00:00:00Z', from: 'sender@example.com',
+  });
+  assert.match(email.subject, /Dean account invitation/);
+  assert.match(email.text, /Dean account for BS Architecture/);
+  const professor = buildInvitationEmail({
+    role: 'professor', programName: 'BS Architecture', link: 'https://x.example/r#token=a', expiresAt: '2026-12-10T00:00:00Z', from: 'sender@example.com',
+  });
+  assert.doesNotMatch(professor.text, /for BS Architecture/);
+});
+
+test('migration: one Dean per program, Dean invitations, and service-role-only functions', () => {
+  assert.match(deanMigration, /CREATE UNIQUE INDEX dean_program_assignments_one_dean_per_program_uidx\s+ON public\.dean_program_assignments \(program_id\)\s+WHERE revoked_at IS NULL;/);
+  assert.match(deanMigration, /role IN \('student', 'professor', 'dean'\)/);
+  assert.match(deanMigration, /role = 'dean' AND program_id IS NOT NULL/);
+  for (const signature of [
+    'admin_create_program(uuid, text)',
+    'create_dean_invitation(uuid, text, text, uuid)',
+    'admin_assign_dean(uuid, uuid, uuid)',
+    'admin_remove_dean(uuid, uuid)',
+    'complete_account_invitation(text, uuid, jsonb, jsonb, text, jsonb)',
+    'admin_overview()',
+  ]) {
+    const escaped = signature.replace(/[()]/g, '\\$&');
+    assert.match(deanMigration, new RegExp(`REVOKE ALL ON FUNCTION public\\.${escaped}\\s+FROM PUBLIC, anon, authenticated, service_role;`), signature);
+    assert.match(deanMigration, new RegExp(`GRANT EXECUTE ON FUNCTION public\\.${escaped}\\s+TO service_role;`), signature);
+  }
+  assert.doesNotMatch(deanMigration, /TO (authenticated|anon)\b/);
+  assert.doesNotMatch(deanMigration, /DELETE FROM|TRUNCATE|DROP TABLE/);
+});

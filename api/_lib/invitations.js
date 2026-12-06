@@ -53,8 +53,8 @@ export function createMailTransporter(env = process.env) {
 }
 
 export function buildInvitationEmail({ role, programName, link, expiresAt, from }) {
-  const audience = role === 'professor' ? 'Professor' : 'Student';
-  const scope = role === 'student' && programName ? ` for ${programName}` : '';
+  const audience = { professor: 'Professor', dean: 'Dean' }[role] || 'Student';
+  const scope = role !== 'professor' && programName ? ` for ${programName}` : '';
   const expires = new Intl.DateTimeFormat('en-US', {
     dateStyle: 'long', timeStyle: 'short', timeZone: 'Asia/Manila',
   }).format(new Date(expiresAt));

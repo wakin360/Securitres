@@ -55,7 +55,7 @@ export function InvitationRegistration() {
     }
   }
 
-  const audience = invitation?.role === 'professor' ? 'Professor' : 'Student';
+  const audience = { professor: 'Professor', dean: 'Dean' }[invitation?.role] || 'Student';
   return (
     <main className="register-shell">
       <section className="register-card" aria-labelledby="register-title">
@@ -63,7 +63,7 @@ export function InvitationRegistration() {
         {completed ? (
           <>
             <h1 id="register-title">Your account is ready</h1>
-            <p role="status">Your {completed.role === 'professor' ? 'Professor' : 'Student'} account for {completed.email} has been created. Sign in with your e-mail and the password you just chose.</p>
+            <p role="status">Your {({ professor: 'Professor', dean: 'Dean' })[completed.role] || 'Student'} account for {completed.email} has been created. Sign in with your e-mail and the password you just chose.</p>
             <a className="primary button-link" href="/">Go to sign in</a>
           </>
         ) : status === 'missing' ? (
