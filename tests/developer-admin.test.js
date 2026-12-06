@@ -211,7 +211,7 @@ test('every JSX file imports React', async () => {
 
 // ---- Programs and Deans ----------------------------------------------------------------------
 const deanId = '55555555-5555-4555-8555-555555555555';
-const deanMigration = await read('../supabase/migrations/20261207140000_developer_dean_and_program_management.sql');
+const deanMigration = await read('../supabase/migrations/20261206200441_developer_dean_and_program_management.sql');
 
 test('the overview lists Deans and per-program counts without envelopes', async () => {
   const { invoke } = setup({
