@@ -184,11 +184,6 @@ test('new Student account is created with a temporary password and completed thr
 
 test('new-account passwords are required and length-validated before creating a request', async () => {
   for (const [action, callerRole, payload] of [
-    ['register-professor', 'dean', {
-      fullName: 'New Professor',
-      programIds: [programId],
-      courseIds: [courseId],
-    }],
     ['register-student', 'professor', {
       fullName: 'New Student',
       studentNumber: '2026-0042',
@@ -444,18 +439,33 @@ test('Professor and Dean accounts are rejected when registering a Student', asyn
   }
 });
 
-test('only Deans can register Professors, and request bodies cannot override the caller role', async () => {
-  const { dependencies, calls } = createDependencies({ callerRole: 'student' });
-  const response = await invoke(dependencies, 'POST', {
-    action: 'register-professor',
-    role: 'dean',
-    email: 'professor@ua.edu.ph',
-    fullName: 'Professor Name',
-    programIds: [programId],
-    courseIds: [],
-  });
-  assert.equal(response.statusCode, 403);
-  assert.equal(calls.length, 0);
+test('Dean course and Professor actions moved to the developer page for every role', async () => {
+  for (const callerRole of ['dean', 'professor', 'student']) {
+    for (const action of [
+      'register-professor', 'grant-professor-program', 'revoke-professor-program',
+      'assign-course', 'reassign-course', 'add-course-professor', 'create-course',
+    ]) {
+      const { dependencies, calls } = createDependencies({ callerRole });
+      const response = await invoke(dependencies, 'POST', {
+        action,
+        role: 'dean',
+        email: 'professor@ua.edu.ph',
+        fullName: 'Professor Name',
+        programIds: [programId],
+        courseIds: [],
+      });
+      assert.equal(response.statusCode, 410, `${callerRole} ${action}`);
+      assert.equal(calls.length, 0);
+    }
+  }
+});
+
+test('registration options are for Professors only', async () => {
+  for (const callerRole of ['dean', 'student']) {
+    const { dependencies } = createDependencies({ callerRole });
+    const response = await invoke(dependencies, 'GET', undefined, { action: 'options' });
+    assert.equal(response.statusCode, 403, callerRole);
+  }
 });
 
 test('registration inputs reject duplicate course IDs before Auth or database calls', async () => {
@@ -519,83 +529,6 @@ test('a created Student is completed after Auth returns an error but the request
     rowId: studentId,
     field: 'full_name',
   });
-});
-
-test('a Dean can register a Professor and authorize multiple programs through the trusted provisioning RPC', async () => {
-  const { dependencies, calls } = createDependencies({
-    callerRole: 'dean',
-    rpcResponses: {
-      prepare_registration_request: requestId,
-      complete_registration_request_with_identity: {
-        status: 'registered',
-        role: 'professor',
-        user_id: studentId,
-      },
-    },
-  });
-  dependencies.findUser = async () => null;
-  const secondProgramId = '00000000-0000-4000-8000-000000000007';
-  const response = await invoke(dependencies, 'POST', {
-    action: 'register-professor',
-    email: 'professor@ua.edu.ph',
-    fullName: 'Professor Name',
-    temporaryPassword: 'professor-temp-password',
-    programIds: [programId, secondProgramId],
-    courseIds: [courseId, '00000000-0000-4000-8000-000000000008'],
-  });
-
-  assert.equal(response.statusCode, 201);
-  assert.equal(response.body.role, 'professor');
-  const prepareCall = calls.find(({ type, name }) => type === 'rpc' && name === 'prepare_registration_request');
-  assert.deepEqual(prepareCall.args.p_program_ids, [programId, secondProgramId]);
-  assert.deepEqual(prepareCall.args.p_course_ids, [courseId, '00000000-0000-4000-8000-000000000008']);
-  assert.deepEqual(calls.find(({ type }) => type === 'createUser'), {
-    type: 'createUser',
-    attributes: {
-      email: 'professor@ua.edu.ph',
-      password: 'professor-temp-password',
-      email_confirm: true,
-      user_metadata: { registration_request_id: requestId },
-    },
-  });
-  assert.equal(calls.some(({ type }) => type === 'updateUser'), false);
-  assert.equal(calls.some(({ type, name }) => type === 'rpc' && name === 'complete_registration_request_with_identity'), true);
-});
-
-test('an existing Professor Auth account is reused for additional program and course assignments', async () => {
-  const { dependencies, calls } = createDependencies({
-    callerRole: 'dean',
-    targetUser: {
-      id: professorId,
-      email: 'professor@ua.edu.ph',
-      user_metadata: {},
-    },
-    targetRole: 'professor',
-    rpcResponses: {
-      prepare_registration_request: requestId,
-      complete_registration_request_with_identity: {
-        status: 'completed',
-        role: 'professor',
-        user_id: professorId,
-      },
-    },
-  });
-  const response = await invoke(dependencies, 'POST', {
-    action: 'register-professor',
-    email: 'professor@ua.edu.ph',
-    fullName: 'Existing Professor',
-    programIds: [programId],
-    courseIds: [courseId],
-  });
-
-  assert.equal(response.statusCode, 200);
-  assert.equal(response.body.user_id, professorId);
-  assert.equal(calls.some(({ type }) => type === 'createUser'), false);
-  assert.equal(calls.some(({ type }) => type === 'updateUser'), false);
-  assert.ok(calls.some(({ type, name }) => type === 'rpc' && name === 'complete_registration_request_with_identity'));
-  const completion = calls.find(({ type, name }) => type === 'rpc' && name === 'complete_registration_request_with_identity');
-  assert.equal(completion.args.p_update_existing_professor_name, true);
-  assert.equal(completion.args.p_full_name_envelope.name, 'Existing Professor');
 });
 
 test('a retry of an incomplete Student registration completes the same request without creating another Auth account', async () => {

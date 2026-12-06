@@ -311,86 +311,6 @@ async function handleOptions(res, userSupabase) {
   });
 }
 
-async function handleProfessorRegistration(
-  body,
-  res,
-  serviceSupabase,
-  userSupabase,
-  profile,
-  { findUser = findAuthUserByEmail, profileFor = getProfile, encryptName = encryptText, createUser = createAuthUser } = {},
-) {
-  requireRole(profile, 'dean');
-  const email = normalizeEmail(body?.email);
-  const fullName = requireFullName(body?.fullName);
-  const programIds = requireUuidList(body?.programIds, 'authorized programs', { max: 30 });
-  const courseIds = requireUuidList(body?.courseIds, 'course offerings');
-  const authUser = await findUser(serviceSupabase, email);
-
-  if (authUser) {
-    const targetProfile = await getAccountProfile(serviceSupabase, authUser, profileFor);
-    if (targetProfile.role === 'dean') {
-      throw new ApiError(409, 'This email already belongs to a Dean account.');
-    }
-    if (targetProfile.role === 'professor') {
-      const requestId = await prepareRequest(userSupabase, {
-        email,
-        requestedRole: 'professor',
-        programIds,
-        courseIds,
-      });
-      const result = await completeRequest(serviceSupabase, profile.id, authUser, requestId, {
-        fullName,
-        updateExistingProfessorName: true,
-      }, encryptName);
-      return sendJson(res, 200, result);
-    }
-    const pendingRequestId = authUser.user_metadata?.registration_request_id;
-    if (!uuidPattern.test(pendingRequestId || '')) {
-      throw new ApiError(409, 'This email already belongs to a Student account.');
-    }
-    if (!await isPendingRequestForCaller(userSupabase, pendingRequestId)) {
-      throw new ApiError(409, 'This email already belongs to a Student account.');
-    }
-    const requestId = await prepareRequest(userSupabase, {
-      requestId: pendingRequestId,
-      email,
-      requestedRole: 'professor',
-      programIds,
-      courseIds,
-    });
-    if (requestId !== pendingRequestId) {
-      throw new ApiError(409, 'The pending registration request does not match this account. Retry or contact support.');
-    }
-    const result = await completeRequest(serviceSupabase, profile.id, authUser, requestId, { fullName }, encryptName);
-    return sendJson(res, 200, result);
-  }
-
-  const temporaryPassword = requireTemporaryPassword(body?.temporaryPassword);
-  const requestId = await prepareRequest(userSupabase, {
-    email,
-    requestedRole: 'professor',
-    programIds,
-    courseIds,
-  });
-  let createdUser;
-  try {
-    createdUser = await createUser(serviceSupabase, email, requestId, temporaryPassword);
-  } catch {
-    const racedUser = await findUser(serviceSupabase, email);
-    if (racedUser?.user_metadata?.registration_request_id === requestId) {
-      createdUser = racedUser;
-    } else {
-      await cancelRequest(userSupabase, requestId);
-      if (racedUser) {
-        throw new ApiError(409, 'This email is already registered to another account.');
-      }
-      throw new ApiError(502, 'The Professor account could not be created. Retry the request.');
-    }
-  }
-  const result = await completeRequest(serviceSupabase, profile.id, createdUser, requestId, { fullName }, encryptName);
-  return sendJson(res, 201, result);
-}
-
 async function handleStudentRegistration(
   body,
   res,
@@ -544,81 +464,17 @@ async function handleExistingStudentEnrollment(
   return sendJson(res, 200, { status: 'completed', role: 'student', enrolled, reusedAccount: true });
 }
 
-async function handleProfessorProgram(
-  body,
-  serviceSupabase,
-  userSupabase,
-  profile,
-  revoke = false,
-  { profileFor = getProfile } = {},
-) {
-  requireRole(profile, 'dean');
-  const professorId = requireUuid(body?.professorId, 'Professor');
-  const programId = requireUuid(body?.programId, 'program');
-  const targetProfile = await getAccountProfile(serviceSupabase, { id: professorId }, profileFor);
-  if (targetProfile.role !== 'professor') {
-    throw new ApiError(409, 'Select a Professor account.');
-  }
-  const functionName = revoke
-    ? 'revoke_professor_program_authorization'
-    : 'grant_professor_program_authorization';
-  const data = await callRpc(userSupabase, functionName, {
-    p_professor_id: professorId,
-    p_program_id: programId,
-  });
-  return sendJson(res, 200, { result: data });
-}
-
-async function handleCourseAssignment(body, res, userSupabase, profile) {
-  requireRole(profile, 'dean');
-  const courseId = requireUuid(body?.courseId, 'course offering');
-  const professorId = requireUuid(body?.professorId, 'Professor');
-  await callRpc(userSupabase, 'assign_professor_to_course_offering', {
-    p_course_id: courseId,
-    p_professor_id: professorId,
-  });
-  return sendJson(res, 200, { assigned: true });
-}
-
-async function handleCourseReassignment(body, res, userSupabase, profile) {
-  requireRole(profile, 'dean');
-  const courseId = requireUuid(body?.courseId, 'course offering');
-  const professorId = requireUuid(body?.professorId, 'Professor');
-  await callRpc(userSupabase, 'reassign_professor_to_course_offering', {
-    p_course_id: courseId,
-    p_professor_id: professorId,
-  });
-  return sendJson(res, 200, { assigned: true });
-}
-
-async function handleAddCourseProfessor(body, res, userSupabase, profile) {
-  requireRole(profile, 'dean');
-  const courseId = requireUuid(body?.courseId, 'course');
-  const professorId = requireUuid(body?.professorId, 'Professor');
-  const offeringId = await callRpc(userSupabase, 'add_professor_to_existing_course', {
-    p_course_id: courseId,
-    p_professor_id: professorId,
-  });
-  return sendJson(res, 201, { courseId: offeringId });
-}
-
-async function handleCourseCreation(body, res, userSupabase, profile) {
-  requireRole(profile, 'dean');
-  const programId = requireUuid(body?.programId, 'program');
-  const courseCode = typeof body?.courseCode === 'string' ? body.courseCode.trim() : '';
-  const courseName = typeof body?.courseName === 'string' ? body.courseName.trim() : '';
-  if (!courseCode || !courseName || courseCode.length > 40 || courseName.length > 160) {
-    throw new ApiError(400, 'Enter a valid course code and course name.');
-  }
-  const courseId = await callRpc(userSupabase, 'create_course_offering_for_program', {
-    p_course_code: courseCode,
-    p_course_name: courseName,
-    p_section: null,
-    p_program_id: programId,
-    p_professor_id: null,
-  });
-  return sendJson(res, 201, { courseId });
-}
+// Course and Professor setup moved to the developer page (api/admin.js). Deans no longer
+// manage courses, Professor programs or Professor accounts here.
+const movedToDeveloperPage = new Set([
+  'register-professor',
+  'grant-professor-program',
+  'revoke-professor-program',
+  'assign-course',
+  'reassign-course',
+  'add-course-professor',
+  'create-course',
+]);
 
 export function createRegistrationHandler(dependencies = {}) {
   const authenticate = dependencies.authenticate || authenticateRequest;
@@ -635,8 +491,8 @@ export function createRegistrationHandler(dependencies = {}) {
       const profile = await services.profileFor(supabase, user.id);
       if (req.method === 'GET') {
         if (req.query?.action !== 'options') throw new ApiError(400, 'Unknown registration request.');
-        if (!['dean', 'professor'].includes(profile.role)) {
-          throw new ApiError(403, 'Only a Dean or Professor can access registration tools.');
+        if (profile.role !== 'professor') {
+          throw new ApiError(403, 'Only a Professor can access registration tools.');
         }
         return await handleOptions(res, userSupabase);
       }
@@ -656,33 +512,8 @@ export function createRegistrationHandler(dependencies = {}) {
           services,
         );
       }
-      if (action === 'grant-professor-program') {
-        return await handleProfessorProgram(req.body, supabase, userSupabase, profile, false, services);
-      }
-      if (action === 'revoke-professor-program') {
-        return await handleProfessorProgram(req.body, supabase, userSupabase, profile, true, services);
-      }
-      if (action === 'assign-course') {
-        return await handleCourseAssignment(req.body, res, userSupabase, profile);
-      }
-      if (action === 'reassign-course') {
-        return await handleCourseReassignment(req.body, res, userSupabase, profile);
-      }
-      if (action === 'add-course-professor') {
-        return await handleAddCourseProfessor(req.body, res, userSupabase, profile);
-      }
-      if (action === 'create-course') {
-        return await handleCourseCreation(req.body, res, userSupabase, profile);
-      }
-      if (action === 'register-professor') {
-        return await handleProfessorRegistration(
-          req.body,
-          res,
-          supabase,
-          userSupabase,
-          profile,
-          services,
-        );
+      if (movedToDeveloperPage.has(action)) {
+        throw new ApiError(410, 'Course and Professor setup is managed by the developers.');
       }
       if (action === 'register-student') {
         return await handleStudentRegistration(
