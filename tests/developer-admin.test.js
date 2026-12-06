@@ -193,3 +193,18 @@ test('the admin page is a separate, unindexed page and the Dean Registration tab
   assert.match(app, /profileRole === 'professor' \? \[\['registration'/);
   assert.doesNotMatch(app, /profileRole === 'dean' \|\| profileRole === 'professor'/);
 });
+
+// The build uses the classic JSX transform, so every file that contains JSX must import React.
+// A missing import builds fine but renders a blank page ("React is not defined").
+test('every JSX file imports React', async () => {
+  const { readdir } = await import('node:fs/promises');
+  const files = [
+    ...(await readdir(new URL('../src/', import.meta.url))).filter((name) => name.endsWith('.jsx')).map((name) => `../src/${name}`),
+    ...(await readdir(new URL('../src/components/', import.meta.url))).filter((name) => name.endsWith('.jsx')).map((name) => `../src/components/${name}`),
+  ];
+  assert.ok(files.includes('../src/components/AdminConsole.jsx'));
+  for (const file of files) {
+    const source = await read(file);
+    if (/<[A-Za-z]/.test(source)) assert.match(source, /^import React\b/m, file);
+  }
+});
