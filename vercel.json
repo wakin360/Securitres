@@ -11,7 +11,8 @@
     { "source": "/dean", "destination": "/dean.html" },
     { "source": "/professor", "destination": "/professor.html" },
     { "source": "/register", "destination": "/register.html" },
-    { "source": "/admin", "destination": "/admin.html" }
+    { "source": "/admin", "destination": "/admin.html" },
+    { "source": "/reset-password", "destination": "/reset-password.html" }
   ],
   "headers": [
     {
