@@ -10,6 +10,10 @@ import {
   getStudentLetters,
 } from './services/studentLetters.js';
 import {
+  getCoursesForStudentProfessor,
+  getStudentProfessors,
+} from './utils/studentLetterOptions.js';
+import {
   EvidenceUploadError,
   getStudentEvidence,
   getStudentEvidenceSignedUrl,
@@ -123,7 +127,7 @@ function getLetterDeepLink(letterId) {
 function toStudentLetterView(letter, profile, authUser) {
   const course = letter.course_offerings;
   const courseName = course
-    ? `${course.course_code} · ${course.course_name}${course.section ? ` (${course.section})` : ''}`
+    ? `${course.course_code} · ${course.course_name}`
     : 'Course unavailable';
 
   return {
@@ -133,7 +137,8 @@ function toStudentLetterView(letter, profile, authUser) {
     program: profile?.program || 'Program not provided',
     email: authUser?.email || '',
     course: courseName,
-    professor: '',
+    professor: letter.recipient_professor_name || 'Professor unavailable',
+    studentSection: letter.student_section || '',
     parentContact: letter.contact?.parent_guardian_phone || '',
     dateFrom: letter.absence_start,
     dateTo: letter.absence_end,
@@ -155,9 +160,10 @@ function toDeanLetterView(letter) {
     studentNumber: student?.student_number || 'Not provided',
     program: student?.program || 'Not provided',
     course: course
-      ? `${course.course_code} · ${course.course_name}${course.section ? ` (${course.section})` : ''}`
+      ? `${course.course_code} · ${course.course_name}`
       : 'Course unavailable',
     professor: professor?.full_name || 'Not assigned',
+    studentSection: letter.student_section || '',
     parentContact: letter.contact?.parent_guardian_phone || '',
     dateFrom: letter.absence_start,
     dateTo: letter.absence_end,
@@ -174,8 +180,9 @@ function toProfessorLetterView(letter) {
     id: letter.id,
     courseId: letter.course_id,
     course: course
-      ? `${course.course_code} · ${course.course_name}${course.section ? ` (${course.section})` : ''}`
+      ? `${course.course_code} · ${course.course_name}`
       : 'Course unavailable',
+    studentSection: letter.student_section || '',
     dateFrom: letter.absence_start,
     dateTo: letter.absence_end,
     reason: letter.reason,
@@ -193,9 +200,13 @@ function parentContactSchemaFailureMessage(error) {
   const missingContactRelation = ['PGRST200', '42P01'].includes(error?.code)
     && message.includes('excuse_letter_contacts');
 
-  return missingContactFunction || missingContactRelation
-    ? 'Parent/guardian contact support is not enabled in the database yet. Apply migration 20261112180000_parent_guardian_contact.sql, then retry.'
-    : '';
+  if (missingContactFunction) {
+    return 'Student Professor and section selection is not enabled in the database yet. Apply migration 20261204000000_simplify_academic_workflows.sql, then retry.';
+  }
+  if (missingContactRelation) {
+    return 'Parent/guardian contact support is not enabled in the database yet. Apply migration 20261112180000_parent_guardian_contact.sql, then retry.';
+  }
+  return '';
 }
 
 function studentDataFailureMessage(error) {
@@ -270,11 +281,13 @@ function LetterTable({ items, mode, profileRole, onOpen, emptyText, professorIde
     return (
       <div className={`table-wrap${tableClass ? ` ${tableClass}-wrap` : ''}`}>
         <table className={tableClass}>
-          <thead><tr><th>Course</th><th>Absence dates</th><th>Reason</th><th>Submitted</th><th>Status</th><th /></tr></thead>
+          <thead><tr><th>Course</th><th>Professor</th><th>Your section</th><th>Absence dates</th><th>Reason</th><th>Submitted</th><th>Status</th><th /></tr></thead>
           <tbody>
             {items.map((letter) => (
               <tr key={letter.id}>
                 <td>{letter.course}</td>
+                <td>{letter.professor}</td>
+                <td>{letter.studentSection || '—'}</td>
                 <td>{dateRange(letter)}</td>
                 <td className="student-reason">{letter.reason}</td>
                 <td>{formatDate(letter.submitted)}</td>
@@ -291,13 +304,14 @@ function LetterTable({ items, mode, profileRole, onOpen, emptyText, professorIde
     return (
       <div className="table-wrap professor-table-wrap">
         <table className="professor-letters-table">
-          <thead><tr><th>Student Name</th><th>Student Number</th><th>Course / section</th><th>Absence dates</th><th>Approved</th><th>Status</th><th /></tr></thead>
+          <thead><tr><th>Student Name</th><th>Student Number</th><th>Course</th><th>Student section</th><th>Absence dates</th><th>Approved</th><th>Status</th><th /></tr></thead>
           <tbody>
             {items.map((letter) => (
               <tr key={letter.id}>
                 <td className="professor-identity-cell"><ProfessorIdentityCell identityState={professorIdentities[letter.id]} field="full_name" letterId={letter.id} onRetry={onRetryProfessorIdentity} /></td>
                 <td className="professor-identity-cell"><ProfessorIdentityCell identityState={professorIdentities[letter.id]} field="student_number" letterId={letter.id} onRetry={onRetryProfessorIdentity} /></td>
                 <td className="professor-course-cell">{letter.course}</td>
+                <td>{letter.studentSection || '—'}</td>
                 <td>{dateRange(letter)}</td>
                 <td>{formatDate(letter.approvedAt)}</td>
                 <td><Status value="Approved" /></td>
@@ -406,6 +420,8 @@ export default function App() {
   const [studentCourses, setStudentCourses] = useState([]);
   const [studentCoursesStatus, setStudentCoursesStatus] = useState('idle');
   const [studentCoursesError, setStudentCoursesError] = useState('');
+  const [studentSelectedProfessorId, setStudentSelectedProfessorId] = useState('');
+  const [studentSelectedCourseId, setStudentSelectedCourseId] = useState('');
   const [studentLetters, setStudentLetters] = useState([]);
   const [studentLettersStatus, setStudentLettersStatus] = useState('idle');
   const [studentLettersError, setStudentLettersError] = useState('');
@@ -596,6 +612,8 @@ export default function App() {
       setStudentCourses([]);
       setStudentCoursesStatus('idle');
       setStudentCoursesError('');
+      setStudentSelectedProfessorId('');
+      setStudentSelectedCourseId('');
       setStudentLetters([]);
       setStudentLettersStatus('idle');
       setStudentLettersError('');
@@ -605,6 +623,8 @@ export default function App() {
     setStudentCourses([]);
     setStudentCoursesStatus('loading');
     setStudentCoursesError('');
+    setStudentSelectedProfessorId('');
+    setStudentSelectedCourseId('');
     setStudentLetters([]);
     setStudentLettersStatus('loading');
     setStudentLettersError('');
@@ -702,31 +722,25 @@ export default function App() {
         if (!active) return;
         setProfessorCourses(courses);
         setProfessorCoursesStatus('ready');
-        if (courses.length === 0) {
-          setProfessorLetters([]);
-          setProfessorLettersStatus('ready');
-          return;
-        }
-
-        setProfessorLettersStatus('loading');
-        return getProfessorLetters()
-          .then((lettersForProfessor) => {
-            if (!active) return;
-            setProfessorLetters(lettersForProfessor);
-            setProfessorLettersStatus('ready');
-          })
-          .catch((error) => {
-            if (!active) return;
-            setProfessorLetters([]);
-            setProfessorLettersError(professorDataFailureMessage(error));
-            setProfessorLettersStatus('error');
-          });
       })
       .catch((error) => {
         if (!active) return;
         setProfessorCourses([]);
         setProfessorCoursesError(professorDataFailureMessage(error));
         setProfessorCoursesStatus('error');
+      });
+
+    getProfessorLetters()
+      .then((lettersForProfessor) => {
+        if (!active) return;
+        setProfessorLetters(lettersForProfessor);
+        setProfessorLettersStatus('ready');
+      })
+      .catch((error) => {
+        if (!active) return;
+        setProfessorLetters([]);
+        setProfessorLettersError(professorDataFailureMessage(error));
+        setProfessorLettersStatus('error');
       });
 
     return () => { active = false; };
@@ -1427,7 +1441,9 @@ export default function App() {
     }
     const form = event.currentTarget;
     const data = new FormData(event.currentTarget);
+    const professorId = String(data.get('professorId') || '');
     const courseId = String(data.get('courseId') || '');
+    const studentSection = String(data.get('studentSection') || '').trim();
     const absenceStart = String(data.get('absenceStart') || '');
     const absenceEnd = String(data.get('absenceEnd') || '');
     const reason = String(data.get('reason') || '').trim();
@@ -1436,12 +1452,16 @@ export default function App() {
     setStudentSubmissionNotice('');
     setStudentSubmitProgress('');
 
-    if (!studentCourses.some((course) => course.id === courseId)) {
-      setStudentSubmitError('Select a course in which you are enrolled.');
+    if (!studentCourses.some((course) => course.id === courseId && course.professor_id === professorId)) {
+      setStudentSubmitError('Choose a course taught by the selected Professor in which you are enrolled.');
       return;
     }
-    if (!absenceStart || !absenceEnd || !reason || !parentGuardianPhone) {
-      setStudentSubmitError('Complete the course, absence dates, reason, and parent/guardian phone fields.');
+    if (!professorId || !courseId || !studentSection || !absenceStart || !absenceEnd || !reason || !parentGuardianPhone) {
+      setStudentSubmitError('Complete the Professor, course, your section, absence dates, reason, and parent/guardian phone fields.');
+      return;
+    }
+    if (studentSection.length > 40) {
+      setStudentSubmitError('Your section must be 40 characters or fewer.');
       return;
     }
     if (parentGuardianPhone.length > 40) {
@@ -1473,6 +1493,8 @@ export default function App() {
       const createdLetter = await createStudentLetterWithEvidence({
         programId: profile.program_id,
         courseId,
+        professorId,
+        studentSection,
         absenceStart,
         absenceEnd,
         reason,
@@ -1486,6 +1508,8 @@ export default function App() {
       setStudentLetters((current) => [createdLetter, ...current]);
       setStudentLettersStatus('ready');
       form.reset();
+      setStudentSelectedProfessorId('');
+      setStudentSelectedCourseId('');
       setStudentSubmissionFiles([]);
       setStudentSubmissionFileError('');
       setStudentSubmitProgress('');
@@ -1499,6 +1523,8 @@ export default function App() {
         setStudentLettersStatus('ready');
         setStudentSubmissionNotice(error.message);
         form.reset();
+        setStudentSelectedProfessorId('');
+        setStudentSelectedCourseId('');
         setStudentSubmissionFiles([]);
         setStudentSubmissionFileError('');
         navigate('letters');
@@ -1512,6 +1538,11 @@ export default function App() {
   }
 
   const sortedLetters = [...visibleLetters].sort((a, b) => (b.submitted || '').localeCompare(a.submitted || ''));
+  const studentProfessors = getStudentProfessors(studentCourses);
+  const coursesForSelectedProfessor = getCoursesForStudentProfessor(
+    studentCourses,
+    studentSelectedProfessorId,
+  );
   const deanLetterSummary = sortedLetters.reduce((summary, letter) => {
     if (letter.status === 'Pending') summary.pending += 1;
     if (letter.status === 'Approved') summary.approved += 1;
@@ -1525,6 +1556,12 @@ export default function App() {
     ? letter.status === 'Pending'
     : matches(letter, search, filter));
   const historyLetters = sortedLetters.filter((letter) => matches(letter, historySearch, historyFilter));
+  const professorCourseFilterOptions = [...new Map([
+    ...professorCourses,
+    ...professorLetters
+      .map((letter) => letter.course && { ...letter.course, id: letter.course_id })
+      .filter(Boolean),
+  ].map((course) => [course.id, course])).values()];
   const professorFilteredLetters = professorLetters
     .map(toProfessorLetterView)
     .filter((letter) => (!search || letter.course.toLowerCase().includes(search.toLowerCase()))
@@ -1722,7 +1759,7 @@ export default function App() {
                     <div><div className="panel-title">Approved letters</div><div className="panel-kicker">{professorCoursesStatus === 'loading' ? 'Loading assigned courses…' : professorCoursesStatus === 'error' ? 'Course assignments could not be loaded' : professorLettersStatus === 'loading' ? 'Loading approved letters…' : professorLettersStatus === 'error' ? 'Approved letters could not be loaded' : `${professorFilteredLetters.length} matching approved letter${professorFilteredLetters.length === 1 ? '' : 's'}`}</div></div>
                     <div className="professor-filters">
                       <input className="search" type="search" placeholder="Search courses" aria-label="Search courses" value={search} onChange={(event) => setSearch(event.target.value)} />
-                      <select className="filter" aria-label="Filter by assigned course" value={professorCourseFilter} onChange={(event) => setProfessorCourseFilter(event.target.value)} disabled={professorCoursesStatus !== 'ready'}><option value="all">All courses</option>{professorCourses.map((course) => <option key={course.id} value={course.id}>{course.course_code} · {course.section}</option>)}</select>
+                      <select className="filter" aria-label="Filter by course" value={professorCourseFilter} onChange={(event) => setProfessorCourseFilter(event.target.value)} disabled={professorLettersStatus !== 'ready'}><option value="all">All courses</option>{professorCourseFilterOptions.map((course) => <option key={course.id} value={course.id}>{course.course_code} · {course.course_name}</option>)}</select>
                       <label className="professor-date-filter"><span>Absence from</span><input aria-label="Absence date from" type="date" value={professorDateFromFilter} onChange={(event) => setProfessorDateFromFilter(event.target.value)} /></label>
                       <label className="professor-date-filter"><span>Absence to</span><input aria-label="Absence date to" type="date" value={professorDateToFilter} onChange={(event) => setProfessorDateToFilter(event.target.value)} /></label>
                       <button className="secondary" type="button" onClick={() => setProfessorRefreshVersion((version) => version + 1)} disabled={professorCoursesStatus === 'loading' || professorLettersStatus === 'loading'}>Refresh</button>
@@ -1730,7 +1767,7 @@ export default function App() {
                   </div>
                   {professorCoursesError && <p className="student-data-error" role="alert">{professorCoursesError}</p>}
                   {professorLettersError && <p className="student-data-error" role="alert">{professorLettersError}</p>}
-                  <LetterTable items={professorFilteredLetters} mode="professor" profileRole="professor" onOpen={openLetter} professorIdentities={professorTableIdentityByLetterId} onRetryProfessorIdentity={retryProfessorTableIdentity} emptyText={professorCoursesStatus === 'loading' ? 'Loading assigned courses…' : professorCoursesStatus === 'error' ? 'Assigned courses could not be loaded.' : professorCourses.length === 0 ? 'No courses are assigned to your account.' : professorLettersStatus === 'loading' ? 'Loading approved letters…' : professorLettersStatus === 'error' ? 'Approved letters could not be loaded.' : professorLetters.length === 0 ? 'Your assigned courses have no approved excuse letters yet.' : 'No approved letters match these filters.'} />
+                  <LetterTable items={professorFilteredLetters} mode="professor" profileRole="professor" onOpen={openLetter} professorIdentities={professorTableIdentityByLetterId} onRetryProfessorIdentity={retryProfessorTableIdentity} emptyText={professorLettersStatus === 'loading' ? 'Loading approved letters…' : professorLettersStatus === 'error' ? 'Approved letters could not be loaded.' : professorLetters.length === 0 ? 'No approved letters have been assigned to your account.' : 'No approved letters match these filters.'} />
                 </section>
               ) : (
               <section className="panel"><div className="panel-head"><div><div className="panel-title">{profileRole === 'dean' ? 'Pending Reviews' : 'All letters'}</div><div className="panel-kicker">{profileRole === 'dean' ? deanLettersStatus === 'loading' ? 'Loading the review queue…' : `${pendingCount} pending letter${pendingCount === 1 ? '' : 's'}` : profileRole === 'student' && studentLettersStatus === 'loading' ? 'Loading your records…' : `${sortedLetters.length} letter${sortedLetters.length === 1 ? '' : 's'} in this view`}</div></div><div className="table-tools">{profileRole === 'student' && <button className="secondary" onClick={() => setStudentRefreshVersion((version) => version + 1)} type="button" disabled={studentLettersStatus === 'loading'}>Refresh</button>}{profileRole === 'dean' && <button className="secondary" onClick={() => setDeanRefreshVersion((version) => version + 1)} type="button" disabled={deanLettersStatus === 'loading'}>Refresh</button>}{profileRole !== 'dean' && <><input className="search" type="search" placeholder="Search names or course" aria-label="Search letters" value={search} onChange={(event) => setSearch(event.target.value)} /><select className="filter" aria-label="Filter by status" value={filter} onChange={(event) => setFilter(event.target.value)}>{statuses.map((status) => <option key={status} value={status}>{status === 'all' ? 'All statuses' : status}</option>)}</select></>}</div></div>
@@ -1751,14 +1788,16 @@ export default function App() {
               </section>
             </section>}
             {screen === 'registration' && (profileRole === 'dean' || profileRole === 'professor') && <RegistrationWorkspace role={profileRole} />}
-            {screen === 'submit' && profileRole === 'student' && <section className="screen active"><div className="page-heading"><div><div className="eyebrow">Student services · New request</div><h1>Submit an excuse letter</h1><p className="subtitle">Choose an enrolled course and enter the dates and reason for your absence.</p></div></div>
+            {screen === 'submit' && profileRole === 'student' && <section className="screen active"><div className="page-heading"><div><div className="eyebrow">Student services · New request</div><h1>Submit an excuse letter</h1><p className="subtitle">Choose the Professor, then an enrolled course, and enter your section.</p></div></div>
               <div className="letter-layout">
                 <form className="panel form-panel" onSubmit={handleSubmitLetter}>
                   <div className="form-section"><h2 className="section-title">Student account</h2><p className="form-account">{profile?.full_name || authUser.email}{profile?.student_number ? ` · ${profile.student_number}` : ''}</p><p className="field-hint">Your signed-in account is used as the owner of this request.</p><div className="field"><label htmlFor="parent-guardian-phone">Parent/guardian phone number *</label><input id="parent-guardian-phone" name="parentGuardianPhone" type="tel" inputMode="tel" autoComplete="tel" maxLength={40} required placeholder="Enter a contact number" disabled={!profile?.program_id || studentSubmitting} /></div></div>
                   <div className="form-section"><h2 className="section-title">Class and absence</h2><div className="form-grid">
-                    <div className="field full"><label htmlFor="course-id">Enrolled course / class *</label><select id="course-id" name="courseId" required disabled={!profile?.program_id || studentCoursesStatus !== 'ready' || studentCourses.length === 0 || studentSubmitting} defaultValue=""><option value="" disabled>{studentCoursesStatus === 'loading' ? 'Loading your enrolled courses…' : studentCoursesStatus === 'error' ? 'Courses could not be loaded' : studentCourses.length === 0 ? 'No enrolled courses found' : 'Choose an enrolled course'}</option>{studentCourses.map((course) => <option key={course.id} value={course.id}>{course.course_code} · {course.course_name}{course.section ? ` (${course.section})` : ''}</option>)}</select></div>
+                    <div className="field full"><label htmlFor="recipient-professor-id">Professor *</label><select id="recipient-professor-id" name="professorId" required value={studentSelectedProfessorId} onChange={(event) => { setStudentSelectedProfessorId(event.target.value); setStudentSelectedCourseId(''); }} disabled={!profile?.program_id || studentCoursesStatus !== 'ready' || studentProfessors.length === 0 || studentSubmitting}><option value="">{studentCoursesStatus === 'loading' ? 'Loading eligible Professors…' : studentCoursesStatus === 'error' ? 'Professors could not be loaded' : studentProfessors.length === 0 ? 'No Professors teach your enrolled courses' : 'Choose a Professor'}</option>{studentProfessors.map((professor) => <option key={professor.id} value={professor.id}>{professor.full_name}</option>)}</select></div>
+                    <div className="field full"><label htmlFor="course-id">Enrolled course *</label><select id="course-id" name="courseId" required value={studentSelectedCourseId} onChange={(event) => setStudentSelectedCourseId(event.target.value)} disabled={!profile?.program_id || studentCoursesStatus !== 'ready' || !studentSelectedProfessorId || coursesForSelectedProfessor.length === 0 || studentSubmitting}><option value="">{!studentSelectedProfessorId ? 'Choose a Professor first' : coursesForSelectedProfessor.length === 0 ? 'No enrolled courses for this Professor' : 'Choose an enrolled course'}</option>{coursesForSelectedProfessor.map((course) => <option key={course.id} value={course.id}>{course.course_code} · {course.course_name}</option>)}</select></div>
+                    <div className="field full"><label htmlFor="student-section">Your section *</label><input id="student-section" name="studentSection" type="text" required maxLength={40} placeholder="For example, IT 1A" disabled={!profile?.program_id || studentSubmitting} /></div>
                     {studentCoursesStatus === 'error' && <div className="field full"><p className="student-data-error" role="alert">{studentCoursesError}</p><button className="secondary" type="button" onClick={() => setStudentRefreshVersion((version) => version + 1)}>Retry course loading</button></div>}
-                    {studentCoursesStatus === 'ready' && studentCourses.length === 0 && <p className="field-hint full">No courses are currently linked to your account. Contact Student Affairs if you believe this is incorrect.</p>}
+                    {studentCoursesStatus === 'ready' && studentProfessors.length === 0 && <p className="field-hint full">No eligible Professors are linked to your enrolled courses. Contact Student Affairs if you believe this is incorrect.</p>}
                     <div className="field"><label htmlFor="absence-start">Absence from *</label><input id="absence-start" name="absenceStart" type="date" required disabled={!profile?.program_id || studentSubmitting} /></div>
                     <div className="field"><label htmlFor="absence-end">Absence to *</label><input id="absence-end" name="absenceEnd" type="date" required disabled={!profile?.program_id || studentSubmitting} /></div>
                     <div className="field full"><label htmlFor="reason">Reason for absence *</label><textarea id="reason" name="reason" required maxLength={4000} placeholder="Briefly explain the reason for your absence" disabled={!profile?.program_id || studentSubmitting} /></div>
@@ -1780,9 +1819,9 @@ export default function App() {
                     {studentSubmitProgress && <p className="field-hint" role="status" aria-live="polite">{studentSubmitProgress}</p>}
                   </div>
                   {studentSubmitError && <p className="student-data-error" role="alert">{studentSubmitError}</p>}
-                  <div className="form-actions"><button type="button" className="secondary" onClick={() => navigate('dashboard')} disabled={studentSubmitting}>Cancel</button><button className="primary" type="submit" disabled={!profile?.program_id || studentSubmitting || Boolean(studentSubmissionFileError) || studentCoursesStatus !== 'ready' || studentCourses.length === 0}>{studentSubmitting ? 'Submitting…' : 'Submit excuse letter'}</button></div>
+                  <div className="form-actions"><button type="button" className="secondary" onClick={() => navigate('dashboard')} disabled={studentSubmitting}>Cancel</button><button className="primary" type="submit" disabled={!profile?.program_id || studentSubmitting || Boolean(studentSubmissionFileError) || studentCoursesStatus !== 'ready' || studentProfessors.length === 0}>{studentSubmitting ? 'Submitting…' : 'Submit excuse letter'}</button></div>
                 </form>
-                <aside className="panel side-note"><h3>What happens next</h3><p>Your request is saved with a pending status. You can check its current status and any later updates from your letter list.</p><div className="steps"><div className="step"><div className="step-number">1</div><div><strong>Submit your request</strong>Your account, parent/guardian contact, enrolled course, absence dates, and reason are recorded.</div></div><div className="step"><div className="step-number">2</div><div><strong>Await the daily reminder</strong>The Dean receives one daily email summary of pending letters assigned to their programs.</div></div><div className="step"><div className="step-number">3</div><div><strong>Check your records</strong>Open the letter to review its status history.</div></div></div></aside>
+                <aside className="panel side-note"><h3>What happens next</h3>                <p>Your request is saved with a pending status. You can check its current status and any later updates from your letter list.</p><div className="steps"><div className="step"><div className="step-number">1</div><div><strong>Submit your request</strong>Your account, selected Professor, enrolled course, your section, absence dates, and reason are recorded.</div></div><div className="step"><div className="step-number">2</div><div><strong>Await the daily reminder</strong>The Dean receives one daily email summary of pending letters assigned to their programs.</div></div><div className="step"><div className="step-number">3</div><div><strong>Check your records</strong>Open the letter to review its status history.</div></div></div></aside>
               </div>
             </section>}
           </div>
@@ -1799,6 +1838,8 @@ export default function App() {
                 {activeLetter && <div className="detail-grid">
                   <div><div className="detail-label">Status</div><div className="detail-value"><Status value={activeLetter.status} /></div></div>
                   <Detail label="Course" value={activeLetter.course} />
+                  <Detail label="Professor" value={activeLetter.professor} />
+                  <Detail label="Your section" value={activeLetter.studentSection} />
                   <Detail label="Parent/guardian phone" value={activeLetter.parentContact} />
                   <Detail label="Absence dates" value={dateRange(activeLetter)} />
                   <Detail label="Submitted" value={formatDateTime(activeLetter.submitted)} />
@@ -1846,7 +1887,8 @@ export default function App() {
                   <Detail label="Student number" value={deanDetail.student?.student_number} />
                   <Detail label="Program" value={deanDetail.student?.program} />
                   <Detail label="Parent/guardian phone" value={activeLetter?.parentContact} />
-                  <Detail label="Course / section" value={activeLetter?.course} />
+                  <Detail label="Course" value={activeLetter?.course} />
+                  <Detail label="Student section" value={activeLetter?.studentSection} />
                   <Detail label="Professor" value={activeLetter?.professor} />
                   <div><div className="detail-label">Status</div><div className="detail-value"><Status value={activeLetter.status} /></div></div>
                   <Detail label="Absence dates" value={dateRange(activeLetter)} />
@@ -1906,7 +1948,8 @@ export default function App() {
                       <button className="secondary" type="button" onClick={retryProfessorStudentIdentity}>Retry identity lookup</button>
                     </div>}
                     <Detail label="Parent/guardian phone" value={activeLetter?.parentContact} />
-                    <Detail label="Course / section" value={activeLetter?.course} />
+                    <Detail label="Course" value={activeLetter?.course} />
+                    <Detail label="Student section" value={activeLetter?.studentSection} />
                     <div><div className="detail-label">Status</div><div className="detail-value"><Status value="Approved" /></div></div>
                     <Detail label="Absence dates" value={dateRange(activeLetter)} />
                     <Detail label="Approval date" value={formatDateTime(professorDetail.decided_at)} />

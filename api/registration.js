@@ -2,12 +2,14 @@ import { randomUUID } from 'node:crypto';
 import {
   ApiError,
   authenticateRequest,
+  decryptText,
   encryptText,
   getProfile,
   requireRole,
   respondWithError,
   sendJson,
 } from './_lib/secure-data.js';
+import { createStudentNumberIndex } from './_lib/student-number-index.js';
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -28,6 +30,20 @@ function requireFullName(value) {
     throw new ApiError(400, 'Enter a name of 1 to 160 characters.');
   }
   return value.trim();
+}
+
+function requireStudentNumber(value) {
+  if (typeof value !== 'string' || !value.trim() || value.trim().length > 80) {
+    throw new ApiError(400, 'Enter a student number of 1 to 80 characters.');
+  }
+  return value.trim();
+}
+
+function requireTemporaryPassword(value) {
+  if (typeof value !== 'string' || value.length < 8 || value.length > 128) {
+    throw new ApiError(400, 'Temporary Password must be 8 to 128 characters.');
+  }
+  return value;
 }
 
 function requireUuid(value, label) {
@@ -111,6 +127,7 @@ async function isPendingRequestForCaller(userSupabase, requestId) {
 }
 
 async function prepareRequest(userSupabase, {
+  requestId = randomUUID(),
   email,
   requestedRole,
   homeProgramId = null,
@@ -118,7 +135,7 @@ async function prepareRequest(userSupabase, {
   courseIds,
 }) {
   return callRpc(userSupabase, 'prepare_registration_request', {
-    p_request_id: randomUUID(),
+    p_request_id: requestId,
     p_email: email,
     p_requested_role: requestedRole,
     p_home_program_id: homeProgramId,
@@ -127,32 +144,171 @@ async function prepareRequest(userSupabase, {
   });
 }
 
-async function completeRequest(userSupabase, authUser, requestId, fullName, encryptName = encryptText) {
-  return callRpc(userSupabase, 'complete_registration_request', {
+async function completeRequest(
+  serviceSupabase,
+  actorId,
+  authUser,
+  requestId,
+  {
+    fullName = null,
+    studentNumberEnvelope = null,
+    studentNumberIndex = null,
+    programEnvelope = null,
+    updateExistingProfessorName = false,
+  } = {},
+  encryptName = encryptText,
+) {
+  return callRpc(serviceSupabase, 'complete_registration_request_with_identity', {
+    p_actor_id: actorId,
     p_request_id: requestId,
     p_auth_user_id: authUser.id,
     p_full_name_envelope: fullName
       ? encryptName(fullName, 'profiles', authUser.id, 'full_name')
       : null,
+    p_student_number_envelope: studentNumberEnvelope,
+    p_student_number_index: studentNumberIndex,
+    p_program_envelope: programEnvelope,
+    p_update_existing_professor_name: updateExistingProfessorName,
   });
 }
 
-async function inviteUser(serviceSupabase, email, requestId) {
-  const { data, error } = await serviceSupabase.auth.admin.inviteUserByEmail(email, {
-    data: {
+function existingIdentityValue(profile, field) {
+  const envelopeField = `${field}_envelope`;
+  const plaintext = profile?.[field];
+  if (profile?.[envelopeField]) {
+    return {
+      value: decryptText(profile[envelopeField], plaintext, 'profiles', profile.id, field),
+      envelope: profile[envelopeField],
+    };
+  }
+  if (typeof plaintext === 'string' && plaintext.trim()) {
+    throw new ApiError(409, `The existing Student ${field.replaceAll('_', ' ')} must be repaired through the profile workflow before registration can continue.`);
+  }
+  return { value: null, envelope: null };
+}
+
+async function buildStudentIdentity(userSupabase, profile, body, encryptName = encryptText) {
+  const name = existingIdentityValue(profile, 'full_name');
+  const number = existingIdentityValue(profile, 'student_number');
+  const academicProgram = existingIdentityValue(profile, 'program');
+  if (!number.envelope && profile?.student_number_index) {
+    throw new ApiError(409, 'The existing Student number must be repaired through the profile workflow before registration can continue.');
+  }
+
+  const homeProgramId = profile?.program_id || requireUuid(body?.homeProgramId, 'home program');
+  const options = await callRpc(userSupabase, 'registration_options', {});
+  const selectedProgram = (options?.programs || []).find((program) => program.id === homeProgramId);
+  if (!selectedProgram) {
+    throw new ApiError(403, 'You are not authorized to complete this Student home program.');
+  }
+
+  const fullName = name.value || requireFullName(body?.fullName);
+  const studentNumber = number.value || requireStudentNumber(body?.studentNumber);
+  const programName = academicProgram.value || selectedProgram.canonical_name;
+  if (typeof programName !== 'string' || !programName.trim()) {
+    throw new ApiError(409, 'The Student academic program must be repaired before registration can continue.');
+  }
+
+  const studentNumberIndex = createStudentNumberIndex(studentNumber);
+  if (profile?.student_number_index
+      && profile.student_number_index !== studentNumberIndex) {
+    throw new ApiError(409, 'The Student number does not match the existing account.');
+  }
+
+  return {
+    homeProgramId,
+    fullName,
+    studentNumberEnvelope: number.envelope
+      || encryptName(studentNumber, 'profiles', profile.id, 'student_number'),
+    studentNumberIndex,
+    programEnvelope: academicProgram.envelope
+      || encryptName(programName.trim(), 'profiles', profile.id, 'program'),
+  };
+}
+
+async function validateNewStudentIdentity(userSupabase, body) {
+  const fullName = requireFullName(body?.fullName);
+  const studentNumber = requireStudentNumber(body?.studentNumber);
+  const homeProgramId = requireUuid(body?.homeProgramId, 'home program');
+  const options = await callRpc(userSupabase, 'registration_options', {});
+  const program = (options?.programs || []).find((item) => item.id === homeProgramId);
+  if (!program || typeof program.canonical_name !== 'string' || !program.canonical_name.trim()) {
+    throw new ApiError(403, 'You are not authorized to complete this Student home program.');
+  }
+  return {
+    fullName,
+    studentNumber,
+    studentNumberIndex: createStudentNumberIndex(studentNumber),
+    homeProgramId,
+    programName: program.canonical_name.trim(),
+  };
+}
+
+function encryptNewStudentIdentity(profileId, validated, encryptName = encryptText) {
+  return {
+    homeProgramId: validated.homeProgramId,
+    fullName: validated.fullName,
+    studentNumberEnvelope: encryptName(
+      validated.studentNumber,
+      'profiles',
+      profileId,
+      'student_number',
+    ),
+    studentNumberIndex: validated.studentNumberIndex,
+    programEnvelope: encryptName(
+      validated.programName,
+      'profiles',
+      profileId,
+      'program',
+    ),
+  };
+}
+
+async function createAuthUser(serviceSupabase, email, requestId, password) {
+  const { data, error } = await serviceSupabase.auth.admin.createUser({
+    email,
+    password,
+    email_confirm: true,
+    user_metadata: {
       registration_request_id: requestId,
     },
   });
   if (error) throw error;
   if (!data?.user?.id) {
-    throw new ApiError(502, 'The invitation service did not return an account. Retry the request.');
+    throw new ApiError(502, 'The account service did not return an account. Retry the request.');
   }
   return data.user;
 }
 
 async function handleOptions(res, userSupabase) {
   const data = await callRpc(userSupabase, 'registration_options', {});
-  return sendJson(res, 200, data);
+  const professors = (data?.professors || []).map((professor) => {
+    const fullName = decryptText(
+      professor.full_name_envelope,
+      professor.full_name,
+      'profiles',
+      professor.id,
+      'full_name',
+    );
+    if (!fullName?.trim()) {
+      throw new ApiError(503, 'A Professor profile name could not be verified.');
+    }
+    return {
+      id: professor.id,
+      program_id: professor.program_id,
+      full_name: fullName,
+    };
+  });
+  return sendJson(res, 200, {
+    ...data,
+    courses: (data?.courses || []).map((course) => ({
+      ...course,
+      professor_name: professors.find((professor) => (
+        professor.id === course.professor_id && professor.program_id === course.program_id
+      ))?.full_name || null,
+    })),
+    professors,
+  });
 }
 
 async function handleProfessorRegistration(
@@ -161,15 +317,13 @@ async function handleProfessorRegistration(
   serviceSupabase,
   userSupabase,
   profile,
-  { findUser = findAuthUserByEmail, profileFor = getProfile, encryptName = encryptText, invite = inviteUser } = {},
+  { findUser = findAuthUserByEmail, profileFor = getProfile, encryptName = encryptText, createUser = createAuthUser } = {},
 ) {
   requireRole(profile, 'dean');
   const email = normalizeEmail(body?.email);
   const fullName = requireFullName(body?.fullName);
   const programIds = requireUuidList(body?.programIds, 'authorized programs', { max: 30 });
-  const courseIds = requireUuidList(body?.courseIds ?? [], 'course offerings', {
-    allowEmpty: true,
-  });
+  const courseIds = requireUuidList(body?.courseIds, 'course offerings');
   const authUser = await findUser(serviceSupabase, email);
 
   if (authUser) {
@@ -184,7 +338,10 @@ async function handleProfessorRegistration(
         programIds,
         courseIds,
       });
-      const result = await completeRequest(userSupabase, authUser, requestId, null, encryptName);
+      const result = await completeRequest(serviceSupabase, profile.id, authUser, requestId, {
+        fullName,
+        updateExistingProfessorName: true,
+      }, encryptName);
       return sendJson(res, 200, result);
     }
     const pendingRequestId = authUser.user_metadata?.registration_request_id;
@@ -195,46 +352,42 @@ async function handleProfessorRegistration(
       throw new ApiError(409, 'This email already belongs to a Student account.');
     }
     const requestId = await prepareRequest(userSupabase, {
+      requestId: pendingRequestId,
       email,
       requestedRole: 'professor',
       programIds,
       courseIds,
     });
-    const result = await completeRequest(userSupabase, authUser, requestId, fullName, encryptName);
+    if (requestId !== pendingRequestId) {
+      throw new ApiError(409, 'The pending registration request does not match this account. Retry or contact support.');
+    }
+    const result = await completeRequest(serviceSupabase, profile.id, authUser, requestId, { fullName }, encryptName);
     return sendJson(res, 200, result);
   }
 
+  const temporaryPassword = requireTemporaryPassword(body?.temporaryPassword);
   const requestId = await prepareRequest(userSupabase, {
     email,
     requestedRole: 'professor',
     programIds,
     courseIds,
   });
-  let invitedUser;
-  let invitationUnconfirmed = false;
+  let createdUser;
   try {
-    invitedUser = await invite(serviceSupabase, email, requestId);
+    createdUser = await createUser(serviceSupabase, email, requestId, temporaryPassword);
   } catch {
     const racedUser = await findUser(serviceSupabase, email);
     if (racedUser?.user_metadata?.registration_request_id === requestId) {
-      invitedUser = racedUser;
-      invitationUnconfirmed = true;
+      createdUser = racedUser;
     } else {
       await cancelRequest(userSupabase, requestId);
       if (racedUser) {
         throw new ApiError(409, 'This email is already registered to another account.');
       }
-      throw new ApiError(502, 'The Professor invitation could not be sent. Retry the request.');
+      throw new ApiError(502, 'The Professor account could not be created. Retry the request.');
     }
   }
-  const result = await completeRequest(userSupabase, invitedUser, requestId, fullName, encryptName);
-  if (invitationUnconfirmed) {
-    return sendJson(res, 202, {
-      ...result,
-      invitationStatus: 'unconfirmed',
-      message: 'The account was provisioned, but email delivery could not be confirmed. Verify the invitation in Supabase Auth.',
-    });
-  }
+  const result = await completeRequest(serviceSupabase, profile.id, createdUser, requestId, { fullName }, encryptName);
   return sendJson(res, 201, result);
 }
 
@@ -244,12 +397,10 @@ async function handleStudentRegistration(
   serviceSupabase,
   userSupabase,
   profile,
-  { findUser = findAuthUserByEmail, profileFor = getProfile, encryptName = encryptText, invite = inviteUser } = {},
+  { findUser = findAuthUserByEmail, profileFor = getProfile, encryptName = encryptText, createUser = createAuthUser } = {},
 ) {
   requireRole(profile, 'professor');
   const email = normalizeEmail(body?.email);
-  const fullName = requireFullName(body?.fullName);
-  const homeProgramId = requireUuid(body?.homeProgramId, 'home program');
   const courseIds = requireUuidList(body?.courseIds, 'assigned courses');
   const authUser = await findUser(serviceSupabase, email);
 
@@ -264,16 +415,41 @@ async function handleStudentRegistration(
         throw new ApiError(409, 'The account has an invalid pending registration marker.');
       }
       if (await isPendingRequestForCaller(userSupabase, pendingRequestId)) {
+        const identity = await buildStudentIdentity(userSupabase, targetProfile, body, encryptName);
         const requestId = await prepareRequest(userSupabase, {
+          requestId: pendingRequestId,
           email,
           requestedRole: 'student',
-          homeProgramId,
+          homeProgramId: identity.homeProgramId,
           courseIds,
         });
-        const result = await completeRequest(userSupabase, authUser, requestId, fullName, encryptName);
+        if (requestId !== pendingRequestId) {
+          throw new ApiError(409, 'The pending registration request does not match this account. Retry or contact support.');
+        }
+        const result = await completeRequest(serviceSupabase, profile.id, authUser, requestId, identity, encryptName);
         return sendJson(res, 200, { ...result, reusedAccount: true });
       }
     }
+
+    const identityIsComplete = Boolean(
+      targetProfile.full_name_envelope
+      && targetProfile.student_number_envelope
+      && targetProfile.student_number_index
+      && targetProfile.program_envelope
+      && targetProfile.program_id,
+    );
+    if (!identityIsComplete) {
+      const identity = await buildStudentIdentity(userSupabase, targetProfile, body, encryptName);
+      const requestId = await prepareRequest(userSupabase, {
+        email,
+        requestedRole: 'student',
+        homeProgramId: identity.homeProgramId,
+        courseIds,
+      });
+      const result = await completeRequest(serviceSupabase, profile.id, authUser, requestId, identity, encryptName);
+      return sendJson(res, 200, { ...result, reusedAccount: true });
+    }
+
     const enrolled = await callRpc(userSupabase, 'enroll_student_in_assigned_courses', {
       p_student_id: authUser.id,
       p_course_ids: courseIds,
@@ -281,45 +457,60 @@ async function handleStudentRegistration(
     return sendJson(res, 200, { status: 'completed', role: 'student', enrolled, reusedAccount: true });
   }
 
+  const temporaryPassword = requireTemporaryPassword(body?.temporaryPassword);
+  const newStudentIdentity = await validateNewStudentIdentity(userSupabase, body);
   const requestId = await prepareRequest(userSupabase, {
     email,
     requestedRole: 'student',
-    homeProgramId,
+    homeProgramId: newStudentIdentity.homeProgramId,
     courseIds,
   });
-  let invitedUser;
-  let invitationUnconfirmed = false;
+  let createdUser;
   try {
-    invitedUser = await invite(serviceSupabase, email, requestId);
+    createdUser = await createUser(serviceSupabase, email, requestId, temporaryPassword);
   } catch {
     const racedUser = await findUser(serviceSupabase, email);
     if (racedUser?.user_metadata?.registration_request_id === requestId) {
-      invitedUser = racedUser;
-      invitationUnconfirmed = true;
+      createdUser = racedUser;
     } else if (racedUser) {
       const targetProfile = await getAccountProfile(serviceSupabase, racedUser, profileFor);
       if (targetProfile.role !== 'student') {
         await cancelRequest(userSupabase, requestId);
         throw new ApiError(409, `This email already belongs to a ${targetProfile.role} account.`);
       }
-      const result = await completeRequest(userSupabase, racedUser, requestId, fullName, encryptName);
+      const identityIsComplete = Boolean(
+        targetProfile.full_name_envelope
+        && targetProfile.student_number_envelope
+        && targetProfile.student_number_index
+        && targetProfile.program_envelope
+        && targetProfile.program_id,
+      );
+      if (identityIsComplete) {
+        await cancelRequest(userSupabase, requestId);
+        const enrolled = await callRpc(userSupabase, 'enroll_student_in_assigned_courses', {
+          p_student_id: racedUser.id,
+          p_course_ids: courseIds,
+        });
+        return sendJson(res, 200, {
+          status: 'completed',
+          role: 'student',
+          enrolled,
+          reusedAccount: true,
+        });
+      }
+      const identity = await buildStudentIdentity(userSupabase, targetProfile, body, encryptName);
+      const result = await completeRequest(serviceSupabase, profile.id, racedUser, requestId, identity, encryptName);
       return sendJson(res, 200, {
         ...result,
         reusedAccount: true,
       });
     } else {
       await cancelRequest(userSupabase, requestId);
-      throw new ApiError(502, 'The Student invitation could not be sent. Retry the request.');
+      throw new ApiError(502, 'The Student account could not be created. Retry the request.');
     }
   }
-  const result = await completeRequest(userSupabase, invitedUser, requestId, fullName, encryptName);
-  if (invitationUnconfirmed) {
-    return sendJson(res, 202, {
-      ...result,
-      invitationStatus: 'unconfirmed',
-      message: 'The account was provisioned, but email delivery could not be confirmed. Verify the invitation in Supabase Auth.',
-    });
-  }
+  const identity = encryptNewStudentIdentity(createdUser.id, newStudentIdentity, encryptName);
+  const result = await completeRequest(serviceSupabase, profile.id, createdUser, requestId, identity, encryptName);
   return sendJson(res, 201, { ...result, reusedAccount: false });
 }
 
@@ -347,66 +538,78 @@ async function handleExistingStudentEnrollment(
   return sendJson(res, 200, { status: 'completed', role: 'student', enrolled, reusedAccount: true });
 }
 
-async function handleProfessorProgram(body, serviceSupabase, userSupabase, profile, revoke = false) {
+async function handleProfessorProgram(
+  body,
+  serviceSupabase,
+  userSupabase,
+  profile,
+  revoke = false,
+  { profileFor = getProfile } = {},
+) {
   requireRole(profile, 'dean');
-  const email = normalizeEmail(body?.email);
+  const professorId = requireUuid(body?.professorId, 'Professor');
   const programId = requireUuid(body?.programId, 'program');
-  const authUser = await findAuthUserByEmail(serviceSupabase, email);
-  if (!authUser) throw new ApiError(404, 'No Professor account exists for this email.');
-  const targetProfile = await getAccountProfile(serviceSupabase, authUser);
+  const targetProfile = await getAccountProfile(serviceSupabase, { id: professorId }, profileFor);
   if (targetProfile.role !== 'professor') {
-    throw new ApiError(409, 'The email must belong to a Professor account.');
+    throw new ApiError(409, 'Select a Professor account.');
   }
   const functionName = revoke
     ? 'revoke_professor_program_authorization'
     : 'grant_professor_program_authorization';
   const data = await callRpc(userSupabase, functionName, {
-    p_professor_id: authUser.id,
+    p_professor_id: professorId,
     p_program_id: programId,
   });
   return sendJson(res, 200, { result: data });
 }
 
-async function handleCourseAssignment(body, serviceSupabase, userSupabase, profile) {
+async function handleCourseAssignment(body, res, userSupabase, profile) {
   requireRole(profile, 'dean');
-  const email = normalizeEmail(body?.email);
   const courseId = requireUuid(body?.courseId, 'course offering');
-  const authUser = await findAuthUserByEmail(serviceSupabase, email);
-  if (!authUser) throw new ApiError(404, 'No Professor account exists for this email.');
-  const targetProfile = await getAccountProfile(serviceSupabase, authUser);
-  if (targetProfile.role !== 'professor') {
-    throw new ApiError(409, 'The email must belong to a Professor account.');
-  }
+  const professorId = requireUuid(body?.professorId, 'Professor');
   await callRpc(userSupabase, 'assign_professor_to_course_offering', {
     p_course_id: courseId,
-    p_professor_id: authUser.id,
+    p_professor_id: professorId,
   });
   return sendJson(res, 200, { assigned: true });
 }
 
-async function handleCourseCreation(body, serviceSupabase, userSupabase, profile) {
+async function handleCourseReassignment(body, res, userSupabase, profile) {
   requireRole(profile, 'dean');
-  const email = normalizeEmail(body?.email);
+  const courseId = requireUuid(body?.courseId, 'course offering');
+  const professorId = requireUuid(body?.professorId, 'Professor');
+  await callRpc(userSupabase, 'reassign_professor_to_course_offering', {
+    p_course_id: courseId,
+    p_professor_id: professorId,
+  });
+  return sendJson(res, 200, { assigned: true });
+}
+
+async function handleAddCourseProfessor(body, res, userSupabase, profile) {
+  requireRole(profile, 'dean');
+  const courseId = requireUuid(body?.courseId, 'course');
+  const professorId = requireUuid(body?.professorId, 'Professor');
+  const offeringId = await callRpc(userSupabase, 'add_professor_to_existing_course', {
+    p_course_id: courseId,
+    p_professor_id: professorId,
+  });
+  return sendJson(res, 201, { courseId: offeringId });
+}
+
+async function handleCourseCreation(body, res, userSupabase, profile) {
+  requireRole(profile, 'dean');
   const programId = requireUuid(body?.programId, 'program');
   const courseCode = typeof body?.courseCode === 'string' ? body.courseCode.trim() : '';
   const courseName = typeof body?.courseName === 'string' ? body.courseName.trim() : '';
-  const section = typeof body?.section === 'string' ? body.section.trim() : '';
-  if (!courseCode || !courseName || !section
-      || courseCode.length > 40 || courseName.length > 160 || section.length > 40) {
-    throw new ApiError(400, 'Enter a valid course code, course name, and section.');
-  }
-  const authUser = await findAuthUserByEmail(serviceSupabase, email);
-  if (!authUser) throw new ApiError(404, 'No Professor account exists for this email.');
-  const targetProfile = await getAccountProfile(serviceSupabase, authUser);
-  if (targetProfile.role !== 'professor') {
-    throw new ApiError(409, 'The email must belong to a Professor account.');
+  if (!courseCode || !courseName || courseCode.length > 40 || courseName.length > 160) {
+    throw new ApiError(400, 'Enter a valid course code and course name.');
   }
   const courseId = await callRpc(userSupabase, 'create_course_offering_for_program', {
     p_course_code: courseCode,
     p_course_name: courseName,
-    p_section: section,
+    p_section: null,
     p_program_id: programId,
-    p_professor_id: authUser.id,
+    p_professor_id: null,
   });
   return sendJson(res, 201, { courseId });
 }
@@ -417,7 +620,7 @@ export function createRegistrationHandler(dependencies = {}) {
     findUser: dependencies.findUser || findAuthUserByEmail,
     profileFor: dependencies.profileFor || getProfile,
     encryptName: dependencies.encryptName || encryptText,
-    invite: dependencies.invite || inviteUser,
+    createUser: dependencies.createUser || createAuthUser,
   };
 
   return async function registrationHandler(req, res) {
@@ -448,16 +651,22 @@ export function createRegistrationHandler(dependencies = {}) {
         );
       }
       if (action === 'grant-professor-program') {
-        return await handleProfessorProgram(req.body, supabase, userSupabase, profile);
+        return await handleProfessorProgram(req.body, supabase, userSupabase, profile, false, services);
       }
       if (action === 'revoke-professor-program') {
-        return await handleProfessorProgram(req.body, supabase, userSupabase, profile, true);
+        return await handleProfessorProgram(req.body, supabase, userSupabase, profile, true, services);
       }
       if (action === 'assign-course') {
-        return await handleCourseAssignment(req.body, supabase, userSupabase, profile);
+        return await handleCourseAssignment(req.body, res, userSupabase, profile);
+      }
+      if (action === 'reassign-course') {
+        return await handleCourseReassignment(req.body, res, userSupabase, profile);
+      }
+      if (action === 'add-course-professor') {
+        return await handleAddCourseProfessor(req.body, res, userSupabase, profile);
       }
       if (action === 'create-course') {
-        return await handleCourseCreation(req.body, supabase, userSupabase, profile);
+        return await handleCourseCreation(req.body, res, userSupabase, profile);
       }
       if (action === 'register-professor') {
         return await handleProfessorRegistration(

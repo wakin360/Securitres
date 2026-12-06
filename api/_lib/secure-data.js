@@ -98,7 +98,7 @@ export function decryptText(envelope, plaintext, table, rowId, field) {
 export async function getAuthorizedLetter(supabase, profile, letterId, role) {
   const { data: letter, error } = await supabase
     .from('excuse_letters')
-    .select('id, student_id, course_id, status')
+    .select('id, student_id, course_id, recipient_professor_id, status')
     .eq('id', letterId)
     .maybeSingle();
   if (error) throw error;
@@ -109,7 +109,7 @@ export async function getAuthorizedLetter(supabase, profile, letterId, role) {
       throw new ApiError(404, 'The letter was not found or is not accessible.');
     }
   } else if (role === 'professor') {
-    if (letter.status !== 'approved') {
+    if (letter.status !== 'approved' || letter.recipient_professor_id !== profile.id) {
       throw new ApiError(404, 'The approved letter was not found or is not accessible.');
     }
     const { data: course, error: courseError } = await supabase

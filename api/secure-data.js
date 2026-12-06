@@ -25,6 +25,60 @@ const evidenceFields = 'id, letter_id, storage_path, original_filename, original
 const deanResourceUnavailableMessage = 'Dean resource is not available.';
 const evidenceSignedUrlLifetimeSeconds = 60;
 
+function decryptProfessorName(profile) {
+  if (!profile) return null;
+  return {
+    id: profile.id,
+    full_name: decryptText(
+      profile.full_name_envelope,
+      profile.full_name,
+      'profiles',
+      profile.id,
+      'full_name',
+    ),
+  };
+}
+
+export async function getStudentCourseOptions(supabase, studentId) {
+  const { data: enrollments, error: enrollmentError } = await supabase
+    .from('course_enrollments')
+    .select('course_id, course_offerings (id, course_code, course_name, section, professor_id, program_id)')
+    .eq('student_id', studentId)
+    .order('course_id');
+  if (enrollmentError) throw enrollmentError;
+
+  const courses = (enrollments || [])
+    .map((enrollment) => enrollment.course_offerings)
+    .filter((course) => course?.id && course.professor_id);
+  const professorIds = [...new Set(courses.map((course) => course.professor_id))];
+  if (!professorIds.length) return [];
+
+  const { data: professors, error: professorError } = await supabase
+    .from('profiles')
+    .select('id, role, full_name, full_name_envelope')
+    .in('id', professorIds);
+  if (professorError) throw professorError;
+  const professorById = new Map();
+  for (const professor of professors || []) {
+    if (professor.role !== 'professor') continue;
+    const decryptedProfessor = decryptProfessorName(professor);
+    if (!decryptedProfessor.full_name?.trim()) {
+      throw new ApiError(503, 'An assigned Professor profile name could not be verified.');
+    }
+    professorById.set(professor.id, decryptedProfessor);
+  }
+  if (professorById.size !== professorIds.length) {
+    throw new ApiError(503, 'An enrolled course has an invalid Professor assignment.');
+  }
+
+  return courses
+    .filter((course) => professorById.has(course.professor_id))
+    .map((course) => ({
+      ...course,
+      professor_name: professorById.get(course.professor_id).full_name,
+    }));
+}
+
 function decryptContact(contact, letterId) {
   if (!contact) return null;
   return {
@@ -93,6 +147,7 @@ function decryptDeanRelations(letter) {
       ),
     };
   }
+  letter.recipient_professor_name = letter.course?.professor?.full_name || null;
   letter.contact = decryptContact(letter.contact, letter.id);
   return letter;
 }
@@ -146,12 +201,16 @@ async function selectLetters(supabase, selection, filter, orderColumn) {
 async function getStudentLetters(supabase, userId, letterId) {
   const selection = `
     id, student_id, course_id,
+    student_section, recipient_professor_id,
     absence_start, absence_start_envelope,
     absence_end, absence_end_envelope,
     reason, reason_envelope,
     status, dean_comment, dean_comment_envelope,
     submitted_at, decided_at, decided_by, created_at,
     course_offerings (id, course_code, course_name, section),
+    recipient_professor:profiles!excuse_letters_recipient_professor_id_fkey (
+      id, role, full_name, full_name_envelope
+    ),
     contact:excuse_letter_contacts!excuse_letter_contacts_letter_id_fkey (
       parent_guardian_phone, parent_guardian_phone_envelope
     )
@@ -168,6 +227,8 @@ async function getStudentLetters(supabase, userId, letterId) {
     if (!letter) throw new ApiError(404, 'The letter was not found or is not accessible.');
     const result = decryptLetter(letter, true);
     result.contact = decryptContact(letter.contact, letter.id);
+    result.recipient_professor_name = decryptProfessorName(letter.recipient_professor)?.full_name || null;
+    delete result.recipient_professor;
     result.statusEvents = await decryptLetterEvents(supabase, letter.id);
     return result;
   }
@@ -181,7 +242,44 @@ async function getStudentLetters(supabase, userId, letterId) {
   return letters.map((letter) => {
     const result = decryptLetter(letter, true);
     result.contact = decryptContact(letter.contact, letter.id);
+    result.recipient_professor_name = decryptProfessorName(letter.recipient_professor)?.full_name || null;
+    delete result.recipient_professor;
     return result;
+  });
+}
+
+async function attachDeanRecipients(supabase, letters) {
+  if (!letters.length) return letters;
+  const { data: letterRows, error: letterError } = await supabase
+    .from('excuse_letters')
+    .select('id, student_section, recipient_professor_id')
+    .in('id', letters.map((letter) => letter.id));
+  if (letterError) throw letterError;
+  const letterById = new Map((letterRows || []).map((letter) => [letter.id, letter]));
+  const professorIds = [...new Set((letterRows || [])
+    .map((letter) => letter.recipient_professor_id)
+    .filter(Boolean))];
+  const professorById = new Map();
+  if (professorIds.length) {
+    const { data: professors, error: professorError } = await supabase
+      .from('profiles')
+      .select('id, role, full_name, full_name_envelope')
+      .in('id', professorIds);
+    if (professorError) throw professorError;
+    for (const professor of professors || []) {
+      if (professor.role === 'professor') {
+        professorById.set(professor.id, professor);
+      }
+    }
+  }
+
+  return letters.map((letter) => {
+    const recipient = letterById.get(letter.id);
+    letter.student_section = recipient?.student_section || null;
+    if (letter.course) {
+      letter.course.professor = professorById.get(recipient?.recipient_professor_id) || null;
+    }
+    return letter;
   });
 }
 
@@ -196,7 +294,8 @@ export async function getDeanLetters(supabase, deanId, letterId) {
     if (!letter) {
       throw new ApiError(404, 'The letter was not found or is not accessible.');
     }
-    return decryptDeanLetter(letter);
+    const [withRecipient] = await attachDeanRecipients(supabase, [letter]);
+    return decryptDeanLetter(withRecipient);
   }
 
   const letters = [];
@@ -207,7 +306,8 @@ export async function getDeanLetters(supabase, deanId, letterId) {
       p_limit: pageSize,
       p_offset: offset,
     });
-    letters.push(...page.map(decryptDeanLetter));
+    const withRecipients = await attachDeanRecipients(supabase, page);
+    letters.push(...withRecipients.map(decryptDeanLetter));
     if (page.length < pageSize) return letters;
   }
 }
@@ -253,7 +353,7 @@ export async function getProfessorLetters(supabase, professorId, letterId) {
       absence_start, absence_start_envelope,
       absence_end, absence_end_envelope,
       reason, reason_envelope,
-      status, submitted_at, decided_at,
+      status, submitted_at, decided_at, student_section,
       course:course_offerings!excuse_letters_course_id_fkey (${courseFields}),
       contact:excuse_letter_contacts!excuse_letter_contacts_letter_id_fkey (
         parent_guardian_phone, parent_guardian_phone_envelope
@@ -276,13 +376,16 @@ export async function getProfessorLetters(supabase, professorId, letterId) {
     absence_start, absence_start_envelope,
     absence_end, absence_end_envelope,
     reason, reason_envelope,
-    status, submitted_at, decided_at,
+    status, submitted_at, decided_at, student_section,
     course:course_offerings!excuse_letters_course_id_fkey (${courseFields})
   `;
   return selectLetters(
     supabase,
     selection,
-    (query) => query.in('course_id', courseIds).eq('status', 'approved'),
+    (query) => query
+      .in('course_id', courseIds)
+      .eq('recipient_professor_id', professorId)
+      .eq('status', 'approved'),
     'decided_at',
   ).then((letters) => letters.map((letter) => decryptLetter(letter, false)));
 }
@@ -407,6 +510,10 @@ async function handleRead(req, res, supabase, userSupabase, user, profile) {
     requireRole(profile, 'student');
     return sendJson(res, 200, await getStudentLetters(supabase, user.id, letterId));
   }
+  if (action === 'student-course-options') {
+    requireRole(profile, 'student');
+    return sendJson(res, 200, await getStudentCourseOptions(supabase, user.id));
+  }
   if (action === 'dean-letters') {
     requireRole(profile, 'dean');
     return sendJson(res, 200, await getDeanLetters(supabase, user.id, letterId));
@@ -459,11 +566,24 @@ async function handleRead(req, res, supabase, userSupabase, user, profile) {
   throw new ApiError(400, 'Unknown encrypted-data request.');
 }
 
-async function handleStudentLetter(body, supabase, user, profile) {
+export async function handleStudentLetter(body, supabase, user, profile) {
   requireRole(profile, 'student');
-  const { courseId, absenceStart, absenceEnd, reason, parentGuardianPhone } = body || {};
+  const {
+    courseId,
+    professorId,
+    studentSection,
+    absenceStart,
+    absenceEnd,
+    reason,
+    parentGuardianPhone,
+  } = body || {};
   if (typeof courseId !== 'string'
       || !uuidPattern.test(courseId)
+      || typeof professorId !== 'string'
+      || !uuidPattern.test(professorId)
+      || typeof studentSection !== 'string'
+      || !studentSection.trim()
+      || studentSection.trim().length > 40
       || typeof absenceStart !== 'string'
       || typeof absenceEnd !== 'string'
       || !isIsoDate(absenceStart)
@@ -474,7 +594,7 @@ async function handleStudentLetter(body, supabase, user, profile) {
       || typeof parentGuardianPhone !== 'string'
       || !parentGuardianPhone.trim()
       || parentGuardianPhone.trim().length > 40) {
-    throw new ApiError(400, 'Complete the course, absence dates, reason, and parent/guardian phone fields.');
+    throw new ApiError(400, 'Complete the Professor, course, your section, absence dates, reason, and parent/guardian phone fields.');
   }
 
   const letterId = randomUUID();
@@ -482,6 +602,8 @@ async function handleStudentLetter(body, supabase, user, profile) {
     p_letter_id: letterId,
     p_student_id: user.id,
     p_course_id: courseId,
+    p_recipient_professor_id: professorId,
+    p_student_section: studentSection.trim(),
     p_absence_start_envelope: encryptText(absenceStart, 'excuse_letters', letterId, 'absence_start'),
     p_absence_end_envelope: encryptText(absenceEnd, 'excuse_letters', letterId, 'absence_end'),
     p_reason_envelope: encryptText(reason, 'excuse_letters', letterId, 'reason'),

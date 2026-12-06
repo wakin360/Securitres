@@ -29,6 +29,7 @@ const courseB = { id: 'course-b', professor_id: otherProfessorId, course_code: '
 const approvedLetter = {
   id: 'letter-approved',
   course_id: courseA.id,
+  recipient_professor_id: professorId,
   absence_start: '2026-10-10',
   absence_end: '2026-10-11',
   reason: 'Medical appointment',
@@ -106,11 +107,17 @@ function makeProfessorApiClient({ letters, courses = [courseA] }) {
   return { client, queries };
 }
 
-function makeProfessorApiLetter({ id, course = courseA, status = 'approved' }) {
+function makeProfessorApiLetter({
+  id,
+  course = courseA,
+  status = 'approved',
+  recipientProfessorId = professorId,
+}) {
   return {
     ...approvedLetter,
     id,
     course_id: course.id,
+    recipient_professor_id: recipientProfessorId,
     status,
     course: {
       id: course.id,
@@ -191,7 +198,7 @@ function makeClient({
   };
 }
 
-test('Professor detail returns the decrypted contact after assigned-course authorization', async () => {
+test('Professor detail returns the decrypted contact only after recipient authorization', async () => {
   await withTestEncryptionKey(async () => {
     const letter = makeProfessorApiLetter({ id: 'letter-professor-detail' });
     const { client, queries } = makeProfessorApiClient({ letters: [letter] });
@@ -203,11 +210,11 @@ test('Professor detail returns the decrypted contact after assigned-course autho
     const contactSelectionIndex = queries.findIndex(
       (query) => query.table === 'excuse_letters' && query.selection.includes('contact:'),
     );
-    const courseAuthorizationIndex = queries.findIndex(
-      (query) => query.table === 'course_offerings'
-        && query.filters.some(({ column, value }) => column === 'professor_id' && value === professorId),
+    const letterAuthorizationIndex = queries.findIndex(
+      (query) => query.table === 'excuse_letters'
+        && query.filters.some(({ column, value }) => column === 'id' && value === letter.id),
     );
-    assert.ok(contactSelectionIndex > courseAuthorizationIndex);
+    assert.ok(contactSelectionIndex > letterAuthorizationIndex);
   });
 });
 
@@ -218,10 +225,12 @@ test('Professor detail endpoint enforces the authenticated Professor role before
   );
 });
 
-test('Professor detail does not return contact for another Professor course', async () => {
+test('another Professor teaching the same course cannot access a letter addressed to someone else', async () => {
   await withTestEncryptionKey(async () => {
-    const otherCourse = { ...courseB };
-    const letter = makeProfessorApiLetter({ id: 'letter-other-professor', course: otherCourse });
+    const letter = makeProfessorApiLetter({
+      id: 'letter-other-professor',
+      recipientProfessorId: otherProfessorId,
+    });
     const { client, queries } = makeProfessorApiClient({ letters: [letter] });
 
     await assert.rejects(
@@ -255,6 +264,18 @@ test('Professor letter list omits contact data', async () => {
     assert.equal(result.length, 1);
     assert.equal('contact' in result[0], false);
     assert.equal(queries.some((query) => query.selection.includes('contact:')), false);
+  });
+
+  test('Professor list is scoped to the selected recipient even when the Professor teaches the course', async () => {
+    await withTestEncryptionKey(async () => {
+      const letter = makeProfessorApiLetter({
+        id: 'letter-addressed-to-another-professor',
+        recipientProfessorId: otherProfessorId,
+      });
+      const { client } = makeProfessorApiClient({ letters: [letter] });
+
+      assert.deepEqual(await getProfessorLetters(client, professorId), []);
+    });
   });
 });
 

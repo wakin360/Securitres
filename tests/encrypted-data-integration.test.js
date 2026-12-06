@@ -320,6 +320,8 @@ test('Dean read RPC results are decrypted and reduced to interface fields', asyn
           'parent_guardian_phone',
         ),
       },
+      recipient_professor_id: professorId,
+      student_section: 'IT 2B',
       statusEvents: [{
         id: eventId,
         old_status: null,
@@ -351,6 +353,37 @@ test('Dean read RPC results are decrypted and reduced to interface fields', asyn
         }
         return { data: [JSON.parse(JSON.stringify(letter))], error: null };
       },
+      from(table) {
+        return {
+          select() {
+            return this;
+          },
+          async in(column, values) {
+            if (table === 'excuse_letters' && column === 'id') {
+              return {
+                data: values.map((id) => ({
+                  id,
+                  recipient_professor_id: professorId,
+                  student_section: 'IT 2B',
+                })),
+                error: null,
+              };
+            }
+            if (table === 'profiles' && column === 'id') {
+              return {
+                data: [{
+                  id: professorId,
+                  role: 'professor',
+                  full_name: null,
+                  full_name_envelope: encryptText('Jordan Professor', 'profiles', professorId, 'full_name'),
+                }],
+                error: null,
+              };
+            }
+            throw new Error(`Unexpected ${table} lookup by ${column}`);
+          },
+        };
+      },
     };
 
     const [listed] = await getDeanLetters(client, deanId);
@@ -359,6 +392,8 @@ test('Dean read RPC results are decrypted and reduced to interface fields', asyn
     assert.equal(listed.student.full_name, 'Taylor Example');
     assert.equal(listed.student.student_number, '2026000123');
     assert.equal(listed.course.professor.full_name, 'Jordan Professor');
+    assert.equal(listed.recipient_professor_name, 'Jordan Professor');
+    assert.equal(listed.student_section, 'IT 2B');
     assert.equal(listed.contact.parent_guardian_phone, '555-0101');
     assert.equal('student_id' in listed, false);
     assert.equal('course_id' in listed, false);
