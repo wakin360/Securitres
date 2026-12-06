@@ -778,7 +778,8 @@ CREATE POLICY evidence_select_when_letter_is_visible
     )
   );
 
-DROP POLICY evidence_select_authorized_role_scope
+-- IF EXISTS: production never received 20261110130000, so this restrictive policy may be absent.
+DROP POLICY IF EXISTS evidence_select_authorized_role_scope
   ON public.excuse_evidence;
 CREATE POLICY evidence_select_authorized_role_scope
   ON public.excuse_evidence
@@ -841,7 +842,8 @@ CREATE POLICY users_download_evidence_for_visible_letters
     )
   );
 
-DROP POLICY users_download_evidence_authorized_role_scope
+-- IF EXISTS: production never received 20261110130000, so this restrictive policy may be absent.
+DROP POLICY IF EXISTS users_download_evidence_authorized_role_scope
   ON storage.objects;
 CREATE POLICY users_download_evidence_authorized_role_scope
   ON storage.objects
