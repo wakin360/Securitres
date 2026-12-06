@@ -181,9 +181,9 @@ export function AdminConsole() {
                       </td>
                       <td data-label="Courses">{program.courses}</td>
                       <td data-label="Students">{program.students}</td>
-                      <td data-label="Actions">
+                      <td data-label="Actions" className={program.dean_id ? undefined : 'is-empty'}>
                         {program.dean_id ? (
-                          <button className="secondary" type="button" disabled={busy} onClick={() => {
+                          <button className="danger" type="button" disabled={busy} onClick={() => {
                             if (!window.confirm(`Remove ${professorLabel(deansById.get(program.dean_id))} as Dean of ${program.canonical_name}? They keep their account but stop seeing this program's letters.`)) return;
                             run('remove-dean', { programId: program.id }, 'Dean removed. Invite or assign the new Dean below.');
                           }}>Remove Dean</button>

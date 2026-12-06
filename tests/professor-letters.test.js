@@ -677,7 +677,10 @@ test('Professor UI has explicit loading, failure, empty, read-only, and identity
   assert.match(identityCell, /Loading…[\s\S]*?Could not load[\s\S]*?onRetry\(letterId\)[\s\S]*?Unavailable/);
   assert.match(app, /getProfessorIdentityStatesForAccount\(\s*professorTableIdentities,\s*authUser\?\.id/);
   assert.match(styles, /\.professor-table-wrap \{ max-width: 100%; \}/);
-  assert.match(styles, /\.professor-letters-table \{ min-width: 980px; table-layout: fixed; \}/);
+  assert.match(styles, /\.professor-letters-table \{ min-width: 900px; table-layout: fixed; \}/);
+  // Every column, including the last (Review), has a width; a missing one collapses to zero.
+  assert.match(styles, /\.professor-letters-table th:nth-child\(8\) \{ width: \d+%; \}/);
+  assert.match(styles, /\.student-dashboard-table th:nth-child\(8\) \{ width: \d+%; \}/);
   assert.match(app, /Your final decision is recorded and cannot be changed/);
   assert.match(app, /professor-decision-comment/);
   assert.match(app, /parentContact: letter\.contact\?\.parent_guardian_phone \|\| ''/);
