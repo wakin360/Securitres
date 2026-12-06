@@ -228,7 +228,7 @@ export function RegistrationWorkspace({ role }) {
               {inviteNotice && <p className="student-evidence-success" role="status">{inviteNotice}</p>}
               {inviteError && <p className="student-data-error" role="alert">{inviteError}</p>}
             </form>
-            <h3 className="section-title">Your invitations</h3>
+            <h3 className="section-title invitations-heading">Your invitations</h3>
             {invitationsStatus === 'loading' && <p className="field-hint" role="status">Loading invitations…</p>}
             {invitationsStatus === 'error' && <p className="student-data-error" role="alert">Invitations could not be loaded.</p>}
             {invitationsStatus === 'ready' && invitations.length === 0 && <p className="field-hint">No invitations yet.</p>}
