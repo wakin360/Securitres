@@ -95,6 +95,16 @@ export function decryptText(envelope, plaintext, table, rowId, field) {
   throw new ApiError(503, 'An encrypted value is required but is not available.');
 }
 
+export const professorQueueStatuses = ['dean_approved', 'approved'];
+
+// A Professor may only see a letter the Dean approved (awaiting their decision, or already
+// approved by them) and legacy single-stage approvals. 'disapproved' is never visible to a
+// Professor, whoever disapproved it: a Dean rejection never reaches them, and a Professor who
+// disapproves loses access at that moment. The Student and the Dean keep access.
+export function professorMayViewLetter(letter) {
+  return professorQueueStatuses.includes(letter?.status);
+}
+
 export async function getAuthorizedLetter(supabase, profile, letterId, role) {
   const { data: letter, error } = await supabase
     .from('excuse_letters')
@@ -109,17 +119,11 @@ export async function getAuthorizedLetter(supabase, profile, letterId, role) {
       throw new ApiError(404, 'The letter was not found or is not accessible.');
     }
   } else if (role === 'professor') {
-    if (letter.status !== 'approved' || letter.recipient_professor_id !== profile.id) {
-      throw new ApiError(404, 'The approved letter was not found or is not accessible.');
+    if (!professorMayViewLetter(letter) || letter.recipient_professor_id !== profile.id) {
+      throw new ApiError(404, 'The letter was not found or is not accessible.');
     }
-    const { data: course, error: courseError } = await supabase
-      .from('course_offerings')
-      .select('id')
-      .eq('id', letter.course_id)
-      .eq('professor_id', profile.id)
-      .maybeSingle();
-    if (courseError) throw courseError;
-    if (!course) throw new ApiError(404, 'The approved letter was not found or is not accessible.');
+    // The recorded recipient is the only authority. The offering's current Professor is
+    // deliberately not consulted, so reassigning the course never transfers this letter.
   } else {
     throw new ApiError(500, 'This letter access path is not supported.');
   }
@@ -138,7 +142,7 @@ export function decryptProfile(profile) {
   };
 }
 
-export function decryptLetter(letter, includeDeanComment) {
+export function decryptLetter(letter, includeDeanComment, includeProfessorComment = includeDeanComment) {
   const result = {
     ...letter,
     absence_start: decryptText(letter.absence_start_envelope, letter.absence_start, 'excuse_letters', letter.id, 'absence_start'),
@@ -159,6 +163,16 @@ export function decryptLetter(letter, includeDeanComment) {
   }
   delete result.dean_comment_envelope;
   if (!includeDeanComment) delete result.dean_comment;
+  if (includeProfessorComment) {
+    result.professor_comment = decryptText(
+      letter.professor_comment_envelope,
+      null,
+      'excuse_letters',
+      letter.id,
+      'professor_comment',
+    );
+  }
+  delete result.professor_comment_envelope;
   return result;
 }
 

@@ -10,8 +10,8 @@ import {
   getStudentLetters,
 } from './services/studentLetters.js';
 import {
-  getCoursesForStudentProfessor,
-  getStudentProfessors,
+  getProfessorOfferingsForStudentCourse,
+  getStudentCourseChoices,
 } from './utils/studentLetterOptions.js';
 import {
   EvidenceUploadError,
@@ -37,6 +37,8 @@ import {
   getProfessorLetterDetails,
   getProfessorLetterStudentIdentity,
   getProfessorLetters,
+  getProfessorNotificationDeliveries,
+  submitProfessorDecision,
 } from './services/professorLetters.js';
 import {
   getProfessorIdentityStatesForAccount,
@@ -124,6 +126,17 @@ function getLetterDeepLink(letterId) {
   return url.toString();
 }
 
+function letterStatusLabel(status) {
+  if (status === 'dean_approved') return 'Awaiting Professor';
+  return status.charAt(0).toUpperCase() + status.slice(1);
+}
+
+// The Dean's approval is only the first of two decisions; a decision is final once it is
+// 'approved' or 'disapproved'. Dean approvals ('dean_approved') never notify the Student.
+function isFinalLetterStatus(status) {
+  return status === 'approved' || status === 'disapproved';
+}
+
 function toStudentLetterView(letter, profile, authUser) {
   const course = letter.course_offerings;
   const courseName = course
@@ -145,8 +158,9 @@ function toStudentLetterView(letter, profile, authUser) {
     reason: letter.reason,
     evidence: [],
     submitted: letter.submitted_at,
-    status: letter.status.charAt(0).toUpperCase() + letter.status.slice(1),
+    status: letterStatusLabel(letter.status),
     comment: letter.dean_comment || '',
+    professorComment: letter.professor_comment || '',
   };
 }
 
@@ -169,7 +183,7 @@ function toDeanLetterView(letter) {
     dateTo: letter.absence_end,
     reason: letter.reason,
     submitted: letter.submitted_at,
-    status: letter.status.charAt(0).toUpperCase() + letter.status.slice(1),
+    status: letterStatusLabel(letter.status),
     comment: letter.dean_comment || '',
   };
 }
@@ -188,8 +202,11 @@ function toProfessorLetterView(letter) {
     reason: letter.reason,
     parentContact: letter.contact?.parent_guardian_phone || '',
     submitted: letter.submitted_at,
-    status: 'Approved',
+    status: letterStatusLabel(letter.status),
+    rawStatus: letter.status,
     approvedAt: letter.decided_at,
+    professorDecidedAt: letter.professor_decided_at || null,
+    professorComment: letter.professor_comment || '',
   };
 }
 
@@ -259,7 +276,8 @@ function initials(name) {
 }
 
 function Status({ value }) {
-  const statusClass = value.toLowerCase() === 'rejected' ? 'disapproved' : value.toLowerCase();
+  const normalized = value.toLowerCase().replace(/\s+/g, '-');
+  const statusClass = normalized === 'rejected' ? 'disapproved' : normalized;
   return <span className={`status ${statusClass}`}>{value}</span>;
 }
 
@@ -304,7 +322,7 @@ function LetterTable({ items, mode, profileRole, onOpen, emptyText, professorIde
     return (
       <div className="table-wrap professor-table-wrap">
         <table className="professor-letters-table">
-          <thead><tr><th>Student Name</th><th>Student Number</th><th>Course</th><th>Student section</th><th>Absence dates</th><th>Approved</th><th>Status</th><th /></tr></thead>
+          <thead><tr><th>Student Name</th><th>Student Number</th><th>Course</th><th>Student section</th><th>Absence dates</th><th>Dean approved</th><th>Status</th><th /></tr></thead>
           <tbody>
             {items.map((letter) => (
               <tr key={letter.id}>
@@ -314,8 +332,8 @@ function LetterTable({ items, mode, profileRole, onOpen, emptyText, professorIde
                 <td>{letter.studentSection || '—'}</td>
                 <td>{dateRange(letter)}</td>
                 <td>{formatDate(letter.approvedAt)}</td>
-                <td><Status value="Approved" /></td>
-                <td><button className="review-link" type="button" onClick={() => onOpen(letter.id)}>Details</button></td>
+                <td><Status value={letter.status} /></td>
+                <td><button className="review-link" type="button" onClick={() => onOpen(letter.id)}>{letter.rawStatus === 'dean_approved' ? 'Review' : 'Details'}</button></td>
               </tr>
             ))}
           </tbody>
@@ -422,6 +440,8 @@ export default function App() {
   const [studentCoursesError, setStudentCoursesError] = useState('');
   const [studentSelectedProfessorId, setStudentSelectedProfessorId] = useState('');
   const [studentSelectedCourseId, setStudentSelectedCourseId] = useState('');
+  // Course-first selection: the course (code + name) is chosen first, then one of its offerings' Professors.
+  const [studentSelectedCourseKey, setStudentSelectedCourseKey] = useState('');
   const [studentLetters, setStudentLetters] = useState([]);
   const [studentLettersStatus, setStudentLettersStatus] = useState('idle');
   const [studentLettersError, setStudentLettersError] = useState('');
@@ -456,6 +476,15 @@ export default function App() {
   const [deanDecisionBusy, setDeanDecisionBusy] = useState(false);
   const [deanDecisionError, setDeanDecisionError] = useState('');
   const [deanDecisionSuccess, setDeanDecisionSuccess] = useState('');
+  const [professorDecisionBusy, setProfessorDecisionBusy] = useState(false);
+  const [professorDecisionError, setProfessorDecisionError] = useState('');
+  const [professorDecisionSuccess, setProfessorDecisionSuccess] = useState('');
+  const [professorNotificationStates, setProfessorNotificationStates] = useState({});
+  // Delivery state of the Student e-mail for decisions this Professor made, loaded from the
+  // database (never kept only in memory) so a failed send can still be retried after a reload.
+  const [professorDeliveries, setProfessorDeliveries] = useState([]);
+  const [professorDeliveriesStatus, setProfessorDeliveriesStatus] = useState('idle');
+  const [professorDeliveriesError, setProfessorDeliveriesError] = useState('');
   const [deanNotificationStates, setDeanNotificationStates] = useState({});
   const [professorCourses, setProfessorCourses] = useState([]);
   const [professorCoursesStatus, setProfessorCoursesStatus] = useState('idle');
@@ -614,6 +643,7 @@ export default function App() {
       setStudentCoursesError('');
       setStudentSelectedProfessorId('');
       setStudentSelectedCourseId('');
+      setStudentSelectedCourseKey('');
       setStudentLetters([]);
       setStudentLettersStatus('idle');
       setStudentLettersError('');
@@ -625,6 +655,7 @@ export default function App() {
     setStudentCoursesError('');
     setStudentSelectedProfessorId('');
     setStudentSelectedCourseId('');
+    setStudentSelectedCourseKey('');
     setStudentLetters([]);
     setStudentLettersStatus('loading');
     setStudentLettersError('');
@@ -712,6 +743,9 @@ export default function App() {
     setProfessorLetters([]);
     setProfessorLettersStatus('idle');
     setProfessorLettersError('');
+    setProfessorDeliveries([]);
+    setProfessorDeliveriesStatus('loading');
+    setProfessorDeliveriesError('');
     setProfessorTableIdentities({ accountId: authUser.id, byLetterId: {} });
     Object.keys(professorTableIdentityRequestIds.current).forEach((letterId) => {
       professorTableIdentityRequestIds.current[letterId] += 1;
@@ -741,6 +775,19 @@ export default function App() {
         setProfessorLetters([]);
         setProfessorLettersError(professorDataFailureMessage(error));
         setProfessorLettersStatus('error');
+      });
+
+    getProfessorNotificationDeliveries()
+      .then((rows) => {
+        if (!active) return;
+        setProfessorDeliveries(Array.isArray(rows) ? rows : []);
+        setProfessorDeliveriesStatus('ready');
+      })
+      .catch((error) => {
+        if (!active) return;
+        setProfessorDeliveries([]);
+        setProfessorDeliveriesError(professorDataFailureMessage(error));
+        setProfessorDeliveriesStatus('error');
       });
 
     return () => { active = false; };
@@ -960,7 +1007,7 @@ export default function App() {
         }
         setDeanDetail(detail);
         setDeanDetailStatus('ready');
-        if (detail.status !== 'pending') {
+        if (isFinalLetterStatus(detail.status) && detail.final_reviewer !== 'professor') {
           try {
             const notification = await getStudentDecisionNotification(id, detail.status);
             if (requestId !== deanDetailRequestId.current) return;
@@ -1010,11 +1057,13 @@ export default function App() {
       setProfessorEvidenceLinks({});
       setProfessorEvidenceLinkLoading('');
       setProfessorEvidenceLinkError('');
+      setProfessorDecisionError('');
+      setProfessorDecisionSuccess('');
       try {
         const detail = await getProfessorLetterDetails(id);
         if (requestId !== professorDetailRequestId.current) return;
         if (!detail) {
-          setProfessorDetailError('This approved letter could not be found or is no longer available.');
+          setProfessorDetailError('This letter could not be found or is no longer available for your review.');
           setProfessorDetailStatus('error');
           return;
         }
@@ -1260,15 +1309,21 @@ export default function App() {
       setDeanDetail((current) => current && current.id === letterId
         ? { ...current, ...result }
         : current);
-      setDeanDecisionSuccess(`Letter ${decision}. The decision has been recorded.`);
+      const routedToProfessor = result?.status === 'dean_approved';
+      setDeanDecisionSuccess(routedToProfessor
+        ? 'Letter approved and sent to the assigned Professor for the final decision. The student has not been notified yet.'
+        : `Letter ${decision}. The decision has been recorded.`);
       setDeanRefreshVersion((version) => version + 1);
-      showToast(`Letter ${decision}.`);
+      showToast(routedToProfessor ? 'Letter sent to the Professor.' : `Letter ${decision}.`);
 
-      setDeanNotificationStates((current) => ({
-        ...current,
-        [letterId]: { status: 'sending', message: 'Sending the student email…' },
-      }));
-      void deliverStudentDecisionNotification(letterId);
+      // Only a final decision notifies the Student. A Dean approval is intermediate.
+      if (!routedToProfessor) {
+        setDeanNotificationStates((current) => ({
+          ...current,
+          [letterId]: { status: 'sending', message: 'Sending the student email…' },
+        }));
+        void deliverStudentDecisionNotification(letterId);
+      }
 
       try {
         const refreshedDetail = await getDeanLetterDetails(letterId);
@@ -1290,7 +1345,8 @@ export default function App() {
   async function retryDeanStudentNotification() {
     const letterId = deanDetail?.id;
     const notificationState = deanNotificationStates[letterId];
-    if (profileRole !== 'dean' || !letterId || deanDetail.status === 'pending'
+    if (profileRole !== 'dean' || !letterId || !isFinalLetterStatus(deanDetail.status)
+        || deanDetail.final_reviewer === 'professor'
         || notificationState?.status === 'sending') return;
 
     setDeanNotificationStates((current) => ({
@@ -1323,6 +1379,107 @@ export default function App() {
         },
       }));
     }
+  }
+
+  async function decideProfessorLetter(decision) {
+    if (profileRole !== 'professor' || professorDetail?.status !== 'dean_approved' || professorDecisionBusy) return;
+    const label = decision === 'approved' ? 'approve' : 'disapprove';
+    if (!window.confirm(`Confirm that you want to ${label} this excuse letter? This is the final decision and the student will be notified. It cannot be changed.`)) return;
+
+    const letterId = professorDetail.id;
+    const requestId = professorDetailRequestId.current;
+    setProfessorDecisionBusy(true);
+    setProfessorDecisionError('');
+    setProfessorDecisionSuccess('');
+    try {
+      await submitProfessorDecision({ letterId, decision, comment: decisionComment });
+      setProfessorNotificationStates((current) => ({
+        ...current,
+        [letterId]: { status: 'sending', message: 'Sending the student email…' },
+      }));
+      void deliverProfessorStudentNotification(letterId);
+
+      if (decision === 'disapproved') {
+        // A disapproved letter is no longer accessible to the Professor: do not re-read it.
+        // Close the detail, refresh the queue, and let the delivery panel track the e-mail.
+        closeLetter();
+        setProfessorRefreshVersion((version) => version + 1);
+        showToast('Letter disapproved. Your final decision is recorded and the letter is no longer available to you.');
+        return;
+      }
+
+      setProfessorDecisionSuccess(`Letter ${decision}. Your final decision has been recorded.`);
+      setProfessorRefreshVersion((version) => version + 1);
+      showToast(`Letter ${decision}.`);
+
+      try {
+        const refreshedDetail = await getProfessorLetterDetails(letterId);
+        if (requestId === professorDetailRequestId.current && refreshedDetail) {
+          setProfessorDetail(refreshedDetail);
+        }
+      } catch (refreshError) {
+        if (requestId === professorDetailRequestId.current) {
+          setProfessorDecisionError(`The decision was saved, but the latest details could not be refreshed. ${professorDataFailureMessage(refreshError)}`);
+        }
+      }
+    } catch (error) {
+      setProfessorDecisionError(error?.status === 409 || error?.status === 404
+        ? error.message
+        : professorDataFailureMessage(error));
+    } finally {
+      setProfessorDecisionBusy(false);
+    }
+  }
+
+  async function reloadProfessorDeliveries() {
+    try {
+      const rows = await getProfessorNotificationDeliveries();
+      setProfessorDeliveries(Array.isArray(rows) ? rows : []);
+      setProfessorDeliveriesStatus('ready');
+      setProfessorDeliveriesError('');
+    } catch (error) {
+      setProfessorDeliveriesError(professorDataFailureMessage(error));
+      setProfessorDeliveriesStatus('error');
+    }
+  }
+
+  async function deliverProfessorStudentNotification(letterId) {
+    try {
+      const notification = await sendStudentDecisionNotification(letterId);
+      setProfessorNotificationStates((current) => ({
+        ...current,
+        [letterId]: notification.inProgress
+          ? { status: 'in_progress', message: 'The student email is already being processed. You can check again shortly.' }
+          : { status: 'sent', message: notification.alreadySent ? 'The student email was already sent.' : 'The student email was sent.' },
+      }));
+    } catch (error) {
+      setProfessorNotificationStates((current) => ({
+        ...current,
+        [letterId]: {
+          status: 'failed',
+          message: error.message || 'The decision was saved, but the student email could not be sent.',
+        },
+      }));
+    } finally {
+      // Always re-read the authoritative state from the database.
+      await reloadProfessorDeliveries();
+    }
+  }
+
+  // Works for any final decision this Professor made, including a disapproved letter that
+  // they can no longer open. The server re-checks that the caller made the decision and
+  // enforces the cool-down and idempotency; the button is only a convenience.
+  async function retryProfessorStudentNotification(requestedLetterId) {
+    const letterId = typeof requestedLetterId === 'string' ? requestedLetterId : professorDetail?.id;
+    const known = professorDeliveries.some((delivery) => delivery.letter_id === letterId)
+      || (professorDetail?.id === letterId && isFinalLetterStatus(professorDetail.status));
+    if (profileRole !== 'professor' || !letterId || !known
+        || professorNotificationStates[letterId]?.status === 'sending') return;
+    setProfessorNotificationStates((current) => ({
+      ...current,
+      [letterId]: { status: 'sending', message: 'Retrying the student email…' },
+    }));
+    await deliverProfessorStudentNotification(letterId);
   }
 
   function selectStudentEvidence(event) {
@@ -1510,6 +1667,7 @@ export default function App() {
       form.reset();
       setStudentSelectedProfessorId('');
       setStudentSelectedCourseId('');
+      setStudentSelectedCourseKey('');
       setStudentSubmissionFiles([]);
       setStudentSubmissionFileError('');
       setStudentSubmitProgress('');
@@ -1525,6 +1683,7 @@ export default function App() {
         form.reset();
         setStudentSelectedProfessorId('');
         setStudentSelectedCourseId('');
+        setStudentSelectedCourseKey('');
         setStudentSubmissionFiles([]);
         setStudentSubmissionFileError('');
         navigate('letters');
@@ -1538,10 +1697,10 @@ export default function App() {
   }
 
   const sortedLetters = [...visibleLetters].sort((a, b) => (b.submitted || '').localeCompare(a.submitted || ''));
-  const studentProfessors = getStudentProfessors(studentCourses);
-  const coursesForSelectedProfessor = getCoursesForStudentProfessor(
+  const studentCourseChoices = getStudentCourseChoices(studentCourses);
+  const professorOfferingsForSelectedCourse = getProfessorOfferingsForStudentCourse(
     studentCourses,
-    studentSelectedProfessorId,
+    studentSelectedCourseKey,
   );
   const deanLetterSummary = sortedLetters.reduce((summary, letter) => {
     if (letter.status === 'Pending') summary.pending += 1;
@@ -1572,6 +1731,28 @@ export default function App() {
     professorTableIdentities,
     authUser?.id,
   );
+  // Shown on both Professor screens (Overview and Letters for review): after a disapproval the
+  // letter disappears from the queue, so this is the only place its e-mail can be retried.
+  const professorDeliveryPanel = profileRole !== 'professor' ? null : professorDeliveries.some((delivery) => delivery.delivery !== 'sent') ? (
+    <div className="professor-delivery-panel" role="region" aria-label="Student email delivery">
+      <div className="panel-title">Student email delivery</div>
+      <p className="panel-kicker">Decisions you made whose student email has not been delivered yet.</p>
+      <ul>
+        {professorDeliveries.filter((delivery) => delivery.delivery !== 'sent').map((delivery) => {
+          const live = professorNotificationStates[delivery.letter_id];
+          const sending = live?.status === 'sending' || delivery.delivery === 'sending';
+          return (
+            <li key={delivery.letter_id}>
+              <span>{delivery.decision === 'approved' ? 'Approved' : 'Disapproved'} · {formatDate(delivery.decided_at)} · {sending ? 'Sending…' : delivery.delivery === 'failed' ? 'Email not delivered' : 'Email not sent yet'}</span>
+              {delivery.can_retry && !sending && <button className="secondary" type="button" onClick={() => retryProfessorStudentNotification(delivery.letter_id)}>Retry student email</button>}
+              {live?.status === 'failed' && <span className="student-data-error" role="alert"> {live.message}</span>}
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  ) : null;
+
   const professorLatestApprovals = [...professorLetters]
     .sort((a, b) => (b.decided_at || '').localeCompare(a.decided_at || ''))
     .slice(0, 4)
@@ -1579,7 +1760,7 @@ export default function App() {
   const pendingCount = profileRole === 'dean'
     ? deanLetterSummary.pending
     : profileRole === 'professor'
-      ? professorCoursesStatus === 'error' || professorLettersStatus === 'error' ? '—' : professorLetters.length
+      ? professorCoursesStatus === 'error' || professorLettersStatus === 'error' ? '—' : professorLetters.filter((letter) => letter.status === 'dean_approved').length
       : visibleLetters.filter((letter) => letter.status === 'Pending').length;
   const activeLetter = profileRole === 'student'
     ? studentDetail && toStudentLetterView(studentDetail, profile, authUser)
@@ -1648,9 +1829,9 @@ export default function App() {
   const roleCopy = {
     student: ['Good morning, Mika.', 'Your excuse letters, all in one place.', 'Recent letters', 'A quick look at your latest submissions', 'Excuse letters', 'Your submissions and their current status.', 'My letters'],
     dean: ['Good morning, Dean.', 'Review requests and record decisions.', 'Needs your review', 'Pending requests are ready for a decision', 'Pending Reviews', 'Review submissions and record a decision with an optional comment.', 'Pending Reviews'],
-    professor: [`Good morning, ${displayName.split(/\s+/)[0]}.`, 'Your assigned courses and Dean-approved excuse letters.', 'Approved for your courses', 'Only approved letters for your assigned course offerings', 'Approved letters', 'Read-only access to approved letters for your assigned courses.', 'Approved letters'],
+    professor: [`Good morning, ${displayName.split(/\s+/)[0]}.`, 'Your assigned courses and Dean-approved excuse letters awaiting your decision.', 'Awaiting your decision', 'Only Dean-approved letters for your assigned course offerings', 'Letters for review', 'Review Dean-approved letters for your assigned courses and make the final decision.', 'Letters for review'],
   }[profileRole];
-  const statuses = ['all', 'Pending', 'Approved', 'Disapproved'];
+  const statuses = ['all', 'Pending', 'Awaiting Professor', 'Approved', 'Disapproved'];
 
   return (
     <>
@@ -1686,10 +1867,10 @@ export default function App() {
                     ['Total Reviewed', deanLettersStatus === 'loading' ? '…' : deanLettersStatus === 'error' ? '—' : deanLetterSummary.approved + deanLetterSummary.rejected, 'Approved and rejected', 'Σ', 'stat--reviewed'],
                   ] : profileRole === 'professor' ? [
                     ['Assigned courses', professorCoursesStatus === 'loading' ? '…' : professorCoursesStatus === 'error' ? '—' : professorCourses.length, 'Courses assigned to your account', 'C'],
-                    ['Approved letters', professorCoursesStatus === 'error' || professorLettersStatus === 'error' ? '—' : professorLettersStatus === 'loading' || professorCoursesStatus === 'loading' ? '…' : professorLetters.length, 'Dean-approved letters for your courses', '✓'],
+                    ['Awaiting your decision', professorCoursesStatus === 'error' || professorLettersStatus === 'error' ? '—' : professorLettersStatus === 'loading' || professorCoursesStatus === 'loading' ? '…' : professorLetters.filter((letter) => letter.status === 'dean_approved').length, 'Dean-approved letters for your courses', '✓'],
                   ] : [
                     ['Total letters', profileRole === 'student' && studentLettersStatus === 'loading' ? '…' : profileRole === 'student' && studentLettersStatus === 'error' ? '—' : visibleLetters.length, 'Across your records', 'EL'],
-                    ['Awaiting review', profileRole === 'student' && studentLettersStatus === 'loading' ? '…' : profileRole === 'student' && studentLettersStatus === 'error' ? '—' : visibleLetters.filter((item) => item.status === 'Pending').length, 'In the Dean’s queue', '…'],
+                    ['Awaiting review', profileRole === 'student' && studentLettersStatus === 'loading' ? '…' : profileRole === 'student' && studentLettersStatus === 'error' ? '—' : visibleLetters.filter((item) => item.status === 'Pending' || item.status === 'Awaiting Professor').length, 'Awaiting Dean or Professor review', '…'],
                     ['Approved', profileRole === 'student' && studentLettersStatus === 'loading' ? '…' : profileRole === 'student' && studentLettersStatus === 'error' ? '—' : visibleLetters.filter((item) => item.status === 'Approved').length, 'Ready to view', 'OK'],
                     ['Disapproved', profileRole === 'student' && studentLettersStatus === 'loading' ? '…' : profileRole === 'student' && studentLettersStatus === 'error' ? '—' : visibleLetters.filter((item) => item.status === 'Disapproved').length, 'See Dean comments', 'NO'],
                   ]).map(([label, value, note, mark, cardClass]) => <div className={`stat${cardClass ? ` ${cardClass}` : ''}`} key={label}><div><div className="stat-label">{label}</div><div className="stat-value">{value}</div><div className="stat-note">{note}</div></div><div className="stat-mark">{mark}</div></div>)}
@@ -1698,11 +1879,12 @@ export default function App() {
                   <div className="workspace professor-workspace">
                     <section className="panel">
                       <div className="panel-head">
-                        <div><div className="panel-title">Approved excuse letters</div><div className="panel-kicker">Dean-approved letters for your assigned courses</div></div>
+                        <div><div className="panel-title">Excuse letters for your review</div><div className="panel-kicker">Dean-approved letters for your assigned courses</div></div>
                         <button className="secondary" type="button" onClick={() => setProfessorRefreshVersion((version) => version + 1)} disabled={professorCoursesStatus === 'loading' || professorLettersStatus === 'loading'}>Refresh</button>
                       </div>
                       {professorCoursesError && <p className="student-data-error" role="alert">{professorCoursesError}</p>}
                       {professorLettersError && <p className="student-data-error" role="alert">{professorLettersError}</p>}
+                      {professorDeliveryPanel}
                       <LetterTable
                         items={dashboardLetters.slice(0, 5)}
                         mode="professor"
@@ -1710,7 +1892,7 @@ export default function App() {
                         onOpen={openLetter}
                         professorIdentities={professorTableIdentityByLetterId}
                         onRetryProfessorIdentity={retryProfessorTableIdentity}
-                        emptyText={professorCoursesStatus === 'loading' ? 'Loading assigned courses…' : professorCoursesStatus === 'error' ? 'Assigned courses could not be loaded.' : professorCourses.length === 0 ? 'No courses are assigned to your account.' : professorLettersStatus === 'loading' ? 'Loading approved letters…' : professorLettersStatus === 'error' ? 'Approved letters could not be loaded.' : 'Your assigned courses have no approved excuse letters yet.'}
+                        emptyText={professorCoursesStatus === 'loading' ? 'Loading assigned courses…' : professorCoursesStatus === 'error' ? 'Assigned courses could not be loaded.' : professorCourses.length === 0 ? 'No courses are assigned to your account.' : professorLettersStatus === 'loading' ? 'Loading letters for review…' : professorLettersStatus === 'error' ? 'Letters for review could not be loaded.' : 'Your assigned courses have no Dean-approved excuse letters yet.'}
                       />
                     </section>
                     <aside className="right-col">
@@ -1727,7 +1909,7 @@ export default function App() {
                         {(professorCoursesStatus === 'error' || professorLettersStatus === 'error') && <div className="empty-state student-data-error" role="alert">Approval activity could not be loaded.</div>}
                         {professorCoursesStatus === 'ready' && professorLettersStatus === 'loading' && <div className="empty-state" role="status">Loading approved-letter activity…</div>}
                         {professorCoursesStatus === 'ready' && professorLettersStatus === 'ready' && professorLatestApprovals.length === 0 && <div className="empty-state">No approved-letter activity yet.</div>}
-                        {professorCoursesStatus === 'ready' && professorLettersStatus === 'ready' && professorLatestApprovals.length > 0 && <div className="professor-activity-list">{professorLatestApprovals.map((letter) => <div className="professor-activity-item" key={letter.id}><strong>{letter.course}</strong><span>Approved {formatDate(letter.approvedAt)}</span></div>)}</div>}
+                        {professorCoursesStatus === 'ready' && professorLettersStatus === 'ready' && professorLatestApprovals.length > 0 && <div className="professor-activity-list">{professorLatestApprovals.map((letter) => <div className="professor-activity-item" key={letter.id}><strong>{letter.course}</strong><span>Dean approved {formatDate(letter.approvedAt)}</span></div>)}</div>}
                       </section>
                     </aside>
                   </div>
@@ -1767,6 +1949,8 @@ export default function App() {
                   </div>
                   {professorCoursesError && <p className="student-data-error" role="alert">{professorCoursesError}</p>}
                   {professorLettersError && <p className="student-data-error" role="alert">{professorLettersError}</p>}
+                  {professorDeliveriesError && <p className="student-data-error" role="alert">{professorDeliveriesError}</p>}
+                  {professorDeliveryPanel}
                   <LetterTable items={professorFilteredLetters} mode="professor" profileRole="professor" onOpen={openLetter} professorIdentities={professorTableIdentityByLetterId} onRetryProfessorIdentity={retryProfessorTableIdentity} emptyText={professorLettersStatus === 'loading' ? 'Loading approved letters…' : professorLettersStatus === 'error' ? 'Approved letters could not be loaded.' : professorLetters.length === 0 ? 'No approved letters have been assigned to your account.' : 'No approved letters match these filters.'} />
                 </section>
               ) : (
@@ -1788,16 +1972,16 @@ export default function App() {
               </section>
             </section>}
             {screen === 'registration' && (profileRole === 'dean' || profileRole === 'professor') && <RegistrationWorkspace role={profileRole} />}
-            {screen === 'submit' && profileRole === 'student' && <section className="screen active"><div className="page-heading"><div><div className="eyebrow">Student services · New request</div><h1>Submit an excuse letter</h1><p className="subtitle">Choose the Professor, then an enrolled course, and enter your section.</p></div></div>
+            {screen === 'submit' && profileRole === 'student' && <section className="screen active"><div className="page-heading"><div><div className="eyebrow">Student services · New request</div><h1>Submit an excuse letter</h1><p className="subtitle">Choose an enrolled course, then its Professor, and enter your section.</p></div></div>
               <div className="letter-layout">
                 <form className="panel form-panel" onSubmit={handleSubmitLetter}>
-                  <div className="form-section"><h2 className="section-title">Student account</h2><p className="form-account">{profile?.full_name || authUser.email}{profile?.student_number ? ` · ${profile.student_number}` : ''}</p><p className="field-hint">Your signed-in account is used as the owner of this request.</p><div className="field"><label htmlFor="parent-guardian-phone">Parent/guardian phone number *</label><input id="parent-guardian-phone" name="parentGuardianPhone" type="tel" inputMode="tel" autoComplete="tel" maxLength={40} required placeholder="Enter a contact number" disabled={!profile?.program_id || studentSubmitting} /></div></div>
+                  <div className="form-section"><h2 className="section-title">Student account</h2><p className="form-account">{profile?.full_name || authUser.email}{profile?.student_number ? ` · ${profile.student_number}` : ''}</p><p className="field-hint" id="student-program">Academic program: {profile?.program || 'Not assigned yet'}</p><p className="field-hint">Your signed-in account is used as the owner of this request.</p><div className="field"><label htmlFor="parent-guardian-phone">Parent/guardian phone number *</label><input id="parent-guardian-phone" name="parentGuardianPhone" type="tel" inputMode="tel" autoComplete="tel" maxLength={40} required placeholder="Enter a contact number" disabled={!profile?.program_id || studentSubmitting} /></div></div>
                   <div className="form-section"><h2 className="section-title">Class and absence</h2><div className="form-grid">
-                    <div className="field full"><label htmlFor="recipient-professor-id">Professor *</label><select id="recipient-professor-id" name="professorId" required value={studentSelectedProfessorId} onChange={(event) => { setStudentSelectedProfessorId(event.target.value); setStudentSelectedCourseId(''); }} disabled={!profile?.program_id || studentCoursesStatus !== 'ready' || studentProfessors.length === 0 || studentSubmitting}><option value="">{studentCoursesStatus === 'loading' ? 'Loading eligible Professors…' : studentCoursesStatus === 'error' ? 'Professors could not be loaded' : studentProfessors.length === 0 ? 'No Professors teach your enrolled courses' : 'Choose a Professor'}</option>{studentProfessors.map((professor) => <option key={professor.id} value={professor.id}>{professor.full_name}</option>)}</select></div>
-                    <div className="field full"><label htmlFor="course-id">Enrolled course *</label><select id="course-id" name="courseId" required value={studentSelectedCourseId} onChange={(event) => setStudentSelectedCourseId(event.target.value)} disabled={!profile?.program_id || studentCoursesStatus !== 'ready' || !studentSelectedProfessorId || coursesForSelectedProfessor.length === 0 || studentSubmitting}><option value="">{!studentSelectedProfessorId ? 'Choose a Professor first' : coursesForSelectedProfessor.length === 0 ? 'No enrolled courses for this Professor' : 'Choose an enrolled course'}</option>{coursesForSelectedProfessor.map((course) => <option key={course.id} value={course.id}>{course.course_code} · {course.course_name}</option>)}</select></div>
+                    <div className="field full"><label htmlFor="course-key">Enrolled course *</label><select id="course-key" required value={studentSelectedCourseKey} onChange={(event) => { const key = event.target.value; const offerings = getProfessorOfferingsForStudentCourse(studentCourses, key); const only = offerings.length === 1 ? offerings[0] : null; setStudentSelectedCourseKey(key); setStudentSelectedCourseId(only ? only.offering_id : ''); setStudentSelectedProfessorId(only ? only.professor_id : ''); }} disabled={!profile?.program_id || studentCoursesStatus !== 'ready' || studentCourseChoices.length === 0 || studentSubmitting}><option value="">{studentCoursesStatus === 'loading' ? 'Loading your enrolled courses…' : studentCoursesStatus === 'error' ? 'Courses could not be loaded' : studentCourseChoices.length === 0 ? 'No enrolled courses in your program' : 'Choose an enrolled course'}</option>{studentCourseChoices.map((course) => <option key={course.key} value={course.key}>{course.course_code} · {course.course_name}</option>)}</select></div>
+                    <div className="field full"><label htmlFor="recipient-professor-id">Professor *</label><select id="recipient-professor-id" name="courseId" required value={studentSelectedCourseId} onChange={(event) => { const offering = professorOfferingsForSelectedCourse.find((item) => item.offering_id === event.target.value); setStudentSelectedCourseId(offering ? offering.offering_id : ''); setStudentSelectedProfessorId(offering ? offering.professor_id : ''); }} disabled={!profile?.program_id || studentCoursesStatus !== 'ready' || !studentSelectedCourseKey || professorOfferingsForSelectedCourse.length === 0 || studentSubmitting}><option value="">{!studentSelectedCourseKey ? 'Choose a course first' : professorOfferingsForSelectedCourse.length === 0 ? 'No Professor is assigned to this course' : 'Choose the Professor'}</option>{professorOfferingsForSelectedCourse.map((offering) => <option key={offering.offering_id} value={offering.offering_id}>{offering.label}</option>)}</select><input type="hidden" name="professorId" value={studentSelectedProfessorId} /></div>
                     <div className="field full"><label htmlFor="student-section">Your section *</label><input id="student-section" name="studentSection" type="text" required maxLength={40} placeholder="For example, IT 1A" disabled={!profile?.program_id || studentSubmitting} /></div>
                     {studentCoursesStatus === 'error' && <div className="field full"><p className="student-data-error" role="alert">{studentCoursesError}</p><button className="secondary" type="button" onClick={() => setStudentRefreshVersion((version) => version + 1)}>Retry course loading</button></div>}
-                    {studentCoursesStatus === 'ready' && studentProfessors.length === 0 && <p className="field-hint full">No eligible Professors are linked to your enrolled courses. Contact Student Affairs if you believe this is incorrect.</p>}
+                    {studentCoursesStatus === 'ready' && studentCourseChoices.length === 0 && <p className="field-hint full">You are not enrolled in any course of your academic program yet. Ask your Professor to enroll you.</p>}
                     <div className="field"><label htmlFor="absence-start">Absence from *</label><input id="absence-start" name="absenceStart" type="date" required disabled={!profile?.program_id || studentSubmitting} /></div>
                     <div className="field"><label htmlFor="absence-end">Absence to *</label><input id="absence-end" name="absenceEnd" type="date" required disabled={!profile?.program_id || studentSubmitting} /></div>
                     <div className="field full"><label htmlFor="reason">Reason for absence *</label><textarea id="reason" name="reason" required maxLength={4000} placeholder="Briefly explain the reason for your absence" disabled={!profile?.program_id || studentSubmitting} /></div>
@@ -1819,7 +2003,7 @@ export default function App() {
                     {studentSubmitProgress && <p className="field-hint" role="status" aria-live="polite">{studentSubmitProgress}</p>}
                   </div>
                   {studentSubmitError && <p className="student-data-error" role="alert">{studentSubmitError}</p>}
-                  <div className="form-actions"><button type="button" className="secondary" onClick={() => navigate('dashboard')} disabled={studentSubmitting}>Cancel</button><button className="primary" type="submit" disabled={!profile?.program_id || studentSubmitting || Boolean(studentSubmissionFileError) || studentCoursesStatus !== 'ready' || studentProfessors.length === 0}>{studentSubmitting ? 'Submitting…' : 'Submit excuse letter'}</button></div>
+                  <div className="form-actions"><button type="button" className="secondary" onClick={() => navigate('dashboard')} disabled={studentSubmitting}>Cancel</button><button className="primary" type="submit" disabled={!profile?.program_id || studentSubmitting || Boolean(studentSubmissionFileError) || studentCoursesStatus !== 'ready' || studentCourseChoices.length === 0}>{studentSubmitting ? 'Submitting…' : 'Submit excuse letter'}</button></div>
                 </form>
                 <aside className="panel side-note"><h3>What happens next</h3>                <p>Your request is saved with a pending status. You can check its current status and any later updates from your letter list.</p><div className="steps"><div className="step"><div className="step-number">1</div><div><strong>Submit your request</strong>Your account, selected Professor, enrolled course, your section, absence dates, and reason are recorded.</div></div><div className="step"><div className="step-number">2</div><div><strong>Await the daily reminder</strong>The Dean receives one daily email summary of pending letters assigned to their programs.</div></div><div className="step"><div className="step-number">3</div><div><strong>Check your records</strong>Open the letter to review its status history.</div></div></div></aside>
               </div>
@@ -1931,9 +2115,9 @@ export default function App() {
             </>
           ) : professorDetailOpen ? (
             <>
-              <div className="modal-head"><div><h2 id="modal-title">Approved excuse letter</h2><p>{professorDetail ? `${professorDetail.id} · Submitted ${formatDate(professorDetail.submitted_at)}` : 'Loading approved letter details'}</p></div><button className="close" onClick={closeLetter} aria-label="Close" type="button">×</button></div>
+              <div className="modal-head"><div><h2 id="modal-title">Excuse letter for review</h2><p>{professorDetail ? `${professorDetail.id} · Submitted ${formatDate(professorDetail.submitted_at)}` : 'Loading letter details'}</p></div><button className="close" onClick={closeLetter} aria-label="Close" type="button">×</button></div>
               <div className="modal-content">
-                {professorDetailStatus === 'loading' && <p className="student-detail-message" role="status">Loading approved letter details…</p>}
+                {professorDetailStatus === 'loading' && <p className="student-detail-message" role="status">Loading letter details…</p>}
                 {professorDetailStatus === 'error' && <p className="student-data-error" role="alert">{professorDetailError}</p>}
                 {professorDetail && <>
                   <div className="detail-grid">
@@ -1950,9 +2134,10 @@ export default function App() {
                     <Detail label="Parent/guardian phone" value={activeLetter?.parentContact} />
                     <Detail label="Course" value={activeLetter?.course} />
                     <Detail label="Student section" value={activeLetter?.studentSection} />
-                    <div><div className="detail-label">Status</div><div className="detail-value"><Status value="Approved" /></div></div>
+                    <div><div className="detail-label">Status</div><div className="detail-value"><Status value={activeLetter?.status || letterStatusLabel(professorDetail.status)} /></div></div>
                     <Detail label="Absence dates" value={dateRange(activeLetter)} />
-                    <Detail label="Approval date" value={formatDateTime(professorDetail.decided_at)} />
+                    <Detail label="Dean approval date" value={formatDateTime(professorDetail.decided_at)} />
+                    {professorDetail.professor_decided_at && <Detail label="Your decision date" value={formatDateTime(professorDetail.professor_decided_at)} />}
                     <div className="detail-full"><div className="detail-label">Reason for absence</div><div className="detail-value">{professorDetail.reason}</div></div>
                   </div>
                   <section className="student-evidence">
@@ -1972,7 +2157,22 @@ export default function App() {
                   </section>
                 </>}
               </div>
-              <div className="modal-actions"><button className="secondary" onClick={closeLetter} type="button">Close</button><span className="modal-hint">Read-only view. Decisions remain with the Dean.</span></div>
+              {professorDecisionError && <p className="student-data-error" role="alert">{professorDecisionError}</p>}
+              {professorDecisionSuccess && <p className="student-evidence-success" role="status">{professorDecisionSuccess}</p>}
+              {professorDetail && professorNotificationStates[professorDetail.id] && (
+                <p
+                  className={professorNotificationStates[professorDetail.id].status === 'failed' ? 'student-data-error' : 'student-evidence-success'}
+                  role={professorNotificationStates[professorDetail.id].status === 'failed' ? 'alert' : 'status'}
+                >
+                  {professorNotificationStates[professorDetail.id].message}
+                </p>
+              )}
+              {professorDetail?.status === 'dean_approved' && professorDetailStatus === 'ready'
+                ? <div className="modal-actions dean-decision-actions">
+                    <div className="comment-field"><label htmlFor="professor-decision-comment">Optional decision comment</label><textarea id="professor-decision-comment" placeholder="Add a note for the student" value={decisionComment} onChange={(event) => setDecisionComment(event.target.value)} disabled={professorDecisionBusy} maxLength={2000} /></div>
+                    <div className="action-right"><button className="danger" onClick={() => decideProfessorLetter('disapproved')} type="button" disabled={professorDecisionBusy}>{professorDecisionBusy ? 'Saving…' : 'Disapprove'}</button><button className="approve" onClick={() => decideProfessorLetter('approved')} type="button" disabled={professorDecisionBusy}>{professorDecisionBusy ? 'Saving…' : 'Approve'}</button></div>
+                  </div>
+                : <div className="modal-actions"><button className="secondary" onClick={closeLetter} type="button">Close</button><span className="modal-hint">{professorDetail && isFinalLetterStatus(professorDetail.status) ? 'Your final decision is recorded and cannot be changed.' : 'Decision unavailable until details finish loading.'}</span>{professorDetail && professorDetail.professor_decided_at && (professorDeliveries.find((delivery) => delivery.letter_id === professorDetail.id)?.can_retry || ['failed', 'in_progress'].includes(professorNotificationStates[professorDetail.id]?.status)) && professorNotificationStates[professorDetail.id]?.status !== 'sending' && <button className="secondary" onClick={() => retryProfessorStudentNotification(professorDetail.id)} type="button">{professorNotificationStates[professorDetail.id]?.status === 'in_progress' ? 'Check student email' : 'Retry student email'}</button>}</div>}
             </>
           ) : activeLetter && (
             <>
@@ -1984,9 +2184,10 @@ export default function App() {
                 <div className="detail-full"><div className="detail-label">Reason</div><div className="detail-value">{activeLetter.reason}</div></div>
               </div>
               {activeLetter.comment && <div className="comment-box"><strong>Dean’s comment</strong><br />{activeLetter.comment}</div>}
+              {activeLetter.professorComment && <div className="comment-box"><strong>Professor’s comment</strong><br />{activeLetter.professorComment}</div>}
 
               </div>
-              <div className="modal-actions"><button className="secondary" onClick={closeLetter} type="button">Close</button><span className="modal-hint">{activeLetter.status === 'Approved' ? 'Visible to assigned professor' : activeLetter.status === 'Pending' ? 'Awaiting Dean review' : 'See the comment above for next steps'}</span></div>
+              <div className="modal-actions"><button className="secondary" onClick={closeLetter} type="button">Close</button><span className="modal-hint">{activeLetter.status === 'Awaiting Professor' ? 'Approved by the Dean; awaiting the assigned Professor’s final decision' : activeLetter.status === 'Approved' ? 'Approved by the Dean and the assigned Professor' : activeLetter.status === 'Pending' ? 'Awaiting Dean review' : 'See the comment above for next steps'}</span></div>
             </>
           )}
         </div>}

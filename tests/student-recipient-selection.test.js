@@ -5,6 +5,9 @@ import test from 'node:test';
 import {
   getStudentProfessors,
   getCoursesForStudentProfessor,
+  getStudentCourseChoices,
+  getProfessorOfferingsForStudentCourse,
+  getStudentCourseKey,
 } from '../src/utils/studentLetterOptions.js';
 import {
   getStudentCourseOptions,
@@ -65,19 +68,46 @@ test('Professor and course choices are derived only from the Student enrolled-co
   );
 });
 
-test('the submission UI orders Professor, course, and independent student section, and clears course on Professor change', () => {
+test('course-first choices: one entry per course, then only that course\'s Professors (by offering)', () => {
+  const courses = [
+    { id: 'off-1', course_code: 'IT101', course_name: 'Programming', section: 'A', professor_id: professorId, professor_name: 'Professor One' },
+    { id: 'off-2', course_code: 'IT101', course_name: 'Programming', section: 'B', professor_id: otherProfessorId, professor_name: 'Professor Two' },
+    { id: 'off-3', course_code: 'IT102', course_name: 'Networks', section: 'A', professor_id: professorId, professor_name: 'Professor One' },
+    { id: 'off-4', course_code: 'IT102', course_name: 'Networks', section: 'B', professor_id: professorId, professor_name: 'Professor One' },
+    { id: 'off-x', course_code: 'IT103', course_name: 'Unassigned', section: 'A', professor_id: null, professor_name: null },
+  ];
+  assert.deepEqual(getStudentCourseChoices(courses).map((choice) => choice.course_code), ['IT101', 'IT102']);
+  assert.deepEqual(
+    getProfessorOfferingsForStudentCourse(courses, getStudentCourseKey(courses[0])),
+    [
+      { offering_id: 'off-1', professor_id: professorId, label: 'Professor One' },
+      { offering_id: 'off-2', professor_id: otherProfessorId, label: 'Professor Two' },
+    ],
+  );
+  assert.deepEqual(
+    getProfessorOfferingsForStudentCourse(courses, getStudentCourseKey(courses[2])).map((offering) => offering.label),
+    ['Professor One · Section A', 'Professor One · Section B'],
+    'one Professor teaching two sections stays unambiguous',
+  );
+  assert.deepEqual(getProfessorOfferingsForStudentCourse(courses, 'unknown'), []);
+});
+
+test('the submission UI orders course, then Professor, then section; auto-selects a single Professor', () => {
+  const coursePosition = app.indexOf('id="course-key"');
   const professorPosition = app.indexOf('id="recipient-professor-id"');
-  const coursePosition = app.indexOf('id="course-id"');
   const sectionPosition = app.indexOf('id="student-section"');
-  assert.ok(professorPosition >= 0 && professorPosition < coursePosition);
-  assert.ok(coursePosition < sectionPosition);
-  assert.match(app, /setStudentSelectedProfessorId\(event\.target\.value\);\s*setStudentSelectedCourseId\(''\)/);
+  assert.ok(coursePosition >= 0 && coursePosition < professorPosition);
+  assert.ok(professorPosition < sectionPosition);
+  assert.match(app, /const only = offerings\.length === 1 \? offerings\[0\] : null;/);
+  assert.match(app, /setStudentSelectedCourseId\(only \? only\.offering_id : ''\); setStudentSelectedProfessorId\(only \? only\.professor_id : ''\);/);
+  assert.match(app, /<input type="hidden" name="professorId" value=\{studentSelectedProfessorId\} \/>/);
+  assert.match(app, /Academic program: \{profile\?\.program/);
   assert.match(app, /name="studentSection" type="text" required maxLength=\{40\}/);
   assert.match(app, /studentSection,\s*absenceStart/);
   assert.match(app, /enrolledCourses: studentCourses/);
 });
 
-test('student course options only include enrolled courses with a valid Professor profile', async () => {
+test('student course options only include enrolled courses of the Student\'s own program with a valid Professor profile', async () => {
   const client = createQueryClient({
     course_enrollments: [
       { student_id: studentId, course_id: courseId, course_offerings: { id: courseId, professor_id: professorId, course_code: 'IT101', course_name: 'Programming', program_id: 'program-a' } },
@@ -91,7 +121,7 @@ test('student course options only include enrolled courses with a valid Professo
     ],
   });
 
-  assert.deepEqual(await getStudentCourseOptions(client, studentId), [
+  assert.deepEqual(await getStudentCourseOptions(client, studentId, 'program-a'), [
     {
       id: courseId,
       professor_id: professorId,
@@ -100,15 +130,8 @@ test('student course options only include enrolled courses with a valid Professo
       program_id: 'program-a',
       professor_name: 'Professor One',
     },
-    {
-      id: 'course-b',
-      professor_id: otherProfessorId,
-      course_code: 'IT102',
-      course_name: 'Networks',
-      program_id: 'program-b',
-      professor_name: 'Professor Two',
-    },
-  ]);
+  ], 'the enrolled program-b course is excluded: Students only see courses of their own program');
+  assert.deepEqual(await getStudentCourseOptions(client, studentId, null), [], 'no program assigned -> no courses');
 });
 
 test('student course options fail explicitly when an assigned profile is not a Professor', async () => {
@@ -121,7 +144,7 @@ test('student course options fail explicitly when an assigned profile is not a P
     ],
   });
   await assert.rejects(
-    getStudentCourseOptions(client, studentId),
+    getStudentCourseOptions(client, studentId, 'program-a'),
     (error) => error.status === 503 && /invalid Professor assignment/.test(error.message),
   );
 });

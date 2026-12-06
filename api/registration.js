@@ -16,7 +16,7 @@ const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const usersPerPage = 1000;
 const maxUserPages = 100;
 
-function normalizeEmail(value) {
+export function normalizeEmail(value) {
   if (typeof value !== 'string') throw new ApiError(400, 'Enter a valid email address.');
   const email = value.trim().toLowerCase();
   if (email.length > 254 || !emailPattern.test(email)) {
@@ -25,14 +25,14 @@ function normalizeEmail(value) {
   return email;
 }
 
-function requireFullName(value) {
+export function requireFullName(value) {
   if (typeof value !== 'string' || !value.trim() || value.trim().length > 160) {
     throw new ApiError(400, 'Enter a name of 1 to 160 characters.');
   }
   return value.trim();
 }
 
-function requireStudentNumber(value) {
+export function requireStudentNumber(value) {
   if (typeof value !== 'string' || !value.trim() || value.trim().length > 80) {
     throw new ApiError(400, 'Enter a student number of 1 to 80 characters.');
   }
@@ -88,7 +88,7 @@ async function callRpc(userSupabase, functionName, args) {
   return data;
 }
 
-async function findAuthUserByEmail(serviceSupabase, email) {
+export async function findAuthUserByEmail(serviceSupabase, email) {
   for (let page = 1; page <= maxUserPages; page += 1) {
     const { data, error } = await serviceSupabase.auth.admin.listUsers({
       page,
@@ -457,6 +457,12 @@ async function handleStudentRegistration(
     return sendJson(res, 200, { status: 'completed', role: 'student', enrolled, reusedAccount: true });
   }
 
+  // New Student accounts are created by invitation (api/invitations.js): the Student chooses
+  // their own password. Professor-set temporary passwords stay disabled unless explicitly
+  // re-enabled for a transition period.
+  if (process.env.SECURITRES_ALLOW_PROFESSOR_CREATED_STUDENTS !== '1') {
+    throw new ApiError(410, 'New Student accounts are created by invitation. Use "Invite a Student" instead.');
+  }
   const temporaryPassword = requireTemporaryPassword(body?.temporaryPassword);
   const newStudentIdentity = await validateNewStudentIdentity(userSupabase, body);
   const requestId = await prepareRequest(userSupabase, {

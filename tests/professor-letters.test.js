@@ -11,7 +11,7 @@ import { getProfessorLetters } from '../api/secure-data.js';
 const secureDataApiSource = await readFile(new URL('../api/secure-data.js', import.meta.url), 'utf8');
 const professorServiceSource = await readFile(new URL('../src/services/professorLetters.js', import.meta.url), 'utf8');
 const supabaseModuleUrl = `data:text/javascript,${encodeURIComponent("export function getSupabaseClient() { throw new Error('Use a test client.'); }")}`;
-const secureApiModuleUrl = `data:text/javascript,${encodeURIComponent("export function getSecureData() { throw new Error('Inject a test secure-data request.'); }")}`;
+const secureApiModuleUrl = `data:text/javascript,${encodeURIComponent("export function getSecureData() { throw new Error('Inject a test secure-data request.'); }\nexport function postSecureData() { throw new Error('Inject a test secure-data submission.'); }")}`;
 const testableProfessorModule = professorServiceSource.replace(
   "'../lib/supabase.js'",
   JSON.stringify(supabaseModuleUrl),
@@ -265,17 +265,17 @@ test('Professor letter list omits contact data', async () => {
     assert.equal('contact' in result[0], false);
     assert.equal(queries.some((query) => query.selection.includes('contact:')), false);
   });
+});
 
-  test('Professor list is scoped to the selected recipient even when the Professor teaches the course', async () => {
-    await withTestEncryptionKey(async () => {
-      const letter = makeProfessorApiLetter({
-        id: 'letter-addressed-to-another-professor',
-        recipientProfessorId: otherProfessorId,
-      });
-      const { client } = makeProfessorApiClient({ letters: [letter] });
-
-      assert.deepEqual(await getProfessorLetters(client, professorId), []);
+test('Professor list is scoped to the selected recipient even when the Professor teaches the course', async () => {
+  await withTestEncryptionKey(async () => {
+    const letter = makeProfessorApiLetter({
+      id: 'letter-addressed-to-another-professor',
+      recipientProfessorId: otherProfessorId,
     });
+    const { client } = makeProfessorApiClient({ letters: [letter] });
+
+    assert.deepEqual(await getProfessorLetters(client, professorId), []);
   });
 });
 
@@ -644,9 +644,9 @@ test('Professor UI has explicit loading, failure, empty, read-only, and identity
   assert.ok(professorModalStart >= 0 && professorModalEnd > professorModalStart);
 
   assert.match(app, /Loading assigned courses/);
-  assert.match(app, /Loading approved letters/);
+  assert.match(app, /Loading letters for review/);
   assert.match(app, /No courses are assigned to your account/);
-  assert.match(app, /no approved excuse letters yet/);
+  assert.match(app, /no Dean-approved excuse letters yet/);
   assert.match(app, /Evidence could not be loaded/);
   assert.match(app, /Student identity is unavailable for this letter/);
   assert.match(app, /Retry identity lookup/);
@@ -678,7 +678,8 @@ test('Professor UI has explicit loading, failure, empty, read-only, and identity
   assert.match(app, /getProfessorIdentityStatesForAccount\(\s*professorTableIdentities,\s*authUser\?\.id/);
   assert.match(styles, /\.professor-table-wrap \{ max-width: 100%; \}/);
   assert.match(styles, /\.professor-letters-table \{ min-width: 980px; table-layout: fixed; \}/);
-  assert.match(app, /Read-only view\. Decisions remain with the Dean/);
+  assert.match(app, /Your final decision is recorded and cannot be changed/);
+  assert.match(app, /professor-decision-comment/);
   assert.match(app, /parentContact: letter\.contact\?\.parent_guardian_phone \|\| ''/);
   assert.match(
     app.slice(professorModalStart, professorModalEnd),

@@ -174,3 +174,11 @@ Securitres generates QR codes for excuse letters so authorized users can quickly
 5. Scanning the QR code opens the application link for that letter.
 
 **In simple words:** The QR code acts as a shortcut to a specific excuse letter in Securitres.
+
+## Two-stage excuse-letter approval
+
+A Student's letter is reviewed by the Dean first. A Dean disapproval is final and never reaches a Professor. A Dean approval (`dean_approved`) routes the letter to the Professor **recorded when the letter was submitted** (`recipient_professor_id`, immutable); only that Professor can make the final decision, and the Student is notified after the final decision. A Professor who disapproves a letter immediately loses access to it (API, RLS, Storage and student-identity access); the Student and the Dean keep the decision, comments and audit history. A Professor's undelivered Student e-mails are listed in a "Student email delivery" panel that reads delivery state from the database, so a failed send can be retried after a reload. See `supabase/tests/README.md` for the migration runbook, the real-PostgreSQL test harness, and what it does not prove.
+
+## Accounts by invitation
+
+Students are invited by a Professor (Registration → *Invite a Student*) and register themselves on a separate page (`/register.html`) with their name, student number and password; Professors are invited by developers with `scripts/invite-professor.js`; Deans are still created manually. Invitations are single-use, expire after 72 hours and are bound to one e-mail address. Enrolling an existing Student in a course is a separate Professor operation, and Students can only enroll in and submit for courses of their own academic program. See `supabase/tests/README.md` for the runbook and the required Supabase setting.

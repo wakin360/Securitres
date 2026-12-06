@@ -11,6 +11,8 @@ import {
   getAuthorizedLetter,
   getProfile,
   getEncryptionMode,
+  professorMayViewLetter,
+  professorQueueStatuses,
   requireRole,
   respondWithError,
   sendJson,
@@ -39,7 +41,10 @@ function decryptProfessorName(profile) {
   };
 }
 
-export async function getStudentCourseOptions(supabase, studentId) {
+// Only courses the Student is enrolled in AND that belong to the Student's own academic
+// program. The letter-creation RPC enforces the same rule in the database.
+export async function getStudentCourseOptions(supabase, studentId, programId) {
+  if (!programId) return [];
   const { data: enrollments, error: enrollmentError } = await supabase
     .from('course_enrollments')
     .select('course_id, course_offerings (id, course_code, course_name, section, professor_id, program_id)')
@@ -49,7 +54,7 @@ export async function getStudentCourseOptions(supabase, studentId) {
 
   const courses = (enrollments || [])
     .map((enrollment) => enrollment.course_offerings)
-    .filter((course) => course?.id && course.professor_id);
+    .filter((course) => course?.id && course.professor_id && course.program_id === programId);
   const professorIds = [...new Set(courses.map((course) => course.professor_id))];
   if (!professorIds.length) return [];
 
@@ -206,6 +211,7 @@ async function getStudentLetters(supabase, userId, letterId) {
     absence_end, absence_end_envelope,
     reason, reason_envelope,
     status, dean_comment, dean_comment_envelope,
+    professor_comment_envelope, professor_decided_at,
     submitted_at, decided_at, decided_by, created_at,
     course_offerings (id, course_code, course_name, section),
     recipient_professor:profiles!excuse_letters_recipient_professor_id_fkey (
@@ -252,7 +258,7 @@ async function attachDeanRecipients(supabase, letters) {
   if (!letters.length) return letters;
   const { data: letterRows, error: letterError } = await supabase
     .from('excuse_letters')
-    .select('id, student_section, recipient_professor_id')
+    .select('id, student_section, recipient_professor_id, professor_decided_at, professor_decided_by')
     .in('id', letters.map((letter) => letter.id));
   if (letterError) throw letterError;
   const letterById = new Map((letterRows || []).map((letter) => [letter.id, letter]));
@@ -276,6 +282,9 @@ async function attachDeanRecipients(supabase, letters) {
   return letters.map((letter) => {
     const recipient = letterById.get(letter.id);
     letter.student_section = recipient?.student_section || null;
+    // Tells the Dean whether the final decision (and student email) belongs to a Professor.
+    letter.professor_decided_at = recipient?.professor_decided_at || null;
+    letter.final_reviewer = recipient?.professor_decided_by ? 'professor' : 'dean';
     if (letter.course) {
       letter.course.professor = professorById.get(recipient?.recipient_professor_id) || null;
     }
@@ -340,12 +349,8 @@ async function getDeanEvidenceSignedUrl(supabase, userSupabase, deanId, evidence
 }
 
 export async function getProfessorLetters(supabase, professorId, letterId) {
-  const { data: courses, error: coursesError } = await supabase
-    .from('course_offerings')
-    .select(courseFields)
-    .eq('professor_id', professorId);
-  if (coursesError) throw coursesError;
-  const courseIds = (courses || []).map(({ id }) => id);
+  // Letters belong to the Professor recorded as recipient at submission. Course
+  // reassignment affects only future letters, so no course-offering lookup is used here.
   if (letterId) {
     const letter = await getAuthorizedLetter(supabase, { id: professorId }, letterId, 'professor');
     const selection = `
@@ -354,6 +359,7 @@ export async function getProfessorLetters(supabase, professorId, letterId) {
       absence_end, absence_end_envelope,
       reason, reason_envelope,
       status, submitted_at, decided_at, student_section,
+      professor_decided_at, professor_comment_envelope,
       course:course_offerings!excuse_letters_course_id_fkey (${courseFields}),
       contact:excuse_letter_contacts!excuse_letter_contacts_letter_id_fkey (
         parent_guardian_phone, parent_guardian_phone_envelope
@@ -365,11 +371,10 @@ export async function getProfessorLetters(supabase, professorId, letterId) {
       .eq('id', letter.id)
       .single();
     if (error) throw error;
-    const result = decryptLetter(data, false);
+    const result = decryptLetter(data, false, true);
     result.contact = decryptContact(data.contact, letter.id);
     return result;
   }
-  if (!courseIds.length) return [];
 
   const selection = `
     id, course_id, student_id,
@@ -377,17 +382,73 @@ export async function getProfessorLetters(supabase, professorId, letterId) {
     absence_end, absence_end_envelope,
     reason, reason_envelope,
     status, submitted_at, decided_at, student_section,
+    professor_decided_at,
     course:course_offerings!excuse_letters_course_id_fkey (${courseFields})
   `;
   return selectLetters(
     supabase,
     selection,
     (query) => query
-      .in('course_id', courseIds)
       .eq('recipient_professor_id', professorId)
-      .eq('status', 'approved'),
+      .in('status', professorQueueStatuses),
     'decided_at',
-  ).then((letters) => letters.map((letter) => decryptLetter(letter, false)));
+  ).then((letters) => letters
+    .filter(professorMayViewLetter)
+    .map((letter) => decryptLetter(letter, false)));
+}
+
+// Delivery state of the Student e-mail for final decisions THIS Professor made. A Professor
+// who disapproved a letter can no longer open it, so the retry control cannot live in the
+// letter detail; it is served from here instead. Deliberately minimal: letter id, decision,
+// timestamps and delivery state only - no student identity, reason, evidence or comments.
+// Scoped to letters where the caller is both the recorded recipient and the deciding Professor.
+export const professorNotificationLimit = 25;
+
+export async function getProfessorNotificationDeliveries(supabase, professorId) {
+  const { data: letters, error } = await supabase
+    .from('excuse_letters')
+    .select('id, status, professor_decided_at')
+    .eq('recipient_professor_id', professorId)
+    .eq('professor_decided_by', professorId)
+    .in('status', ['approved', 'disapproved'])
+    .order('professor_decided_at', { ascending: false })
+    .order('id', { ascending: true })
+    .limit(professorNotificationLimit);
+  if (error) throw error;
+  if (!letters?.length) return [];
+
+  const { data: notifications, error: notificationError } = await supabase
+    .from('student_decision_notifications')
+    .select('letter_id, notification_type, status, attempt_count, last_attempt_at, sent_at, error_code')
+    .in('letter_id', letters.map((letter) => letter.id));
+  if (notificationError) throw notificationError;
+
+  const byLetter = new Map((notifications || []).map((row) => [
+    `${row.letter_id}:${row.notification_type}`,
+    row,
+  ]));
+  const now = Date.now();
+  return letters.map((letter) => {
+    const row = byLetter.get(`${letter.id}:${letter.status}`);
+    const lastAttempt = row?.last_attempt_at ? Date.parse(row.last_attempt_at) : null;
+    let delivery = 'not_sent';
+    if (row?.status === 'sent') delivery = 'sent';
+    else if (row?.status === 'failed') delivery = 'failed';
+    else if (row?.status === 'sending') {
+      // Mirrors the claim RPC: a send older than 15 minutes is considered abandoned.
+      delivery = lastAttempt !== null && now - lastAttempt > 15 * 60 * 1000 ? 'failed' : 'sending';
+    }
+    return {
+      letter_id: letter.id,
+      decision: letter.status,
+      decided_at: letter.professor_decided_at,
+      delivery,
+      attempt_count: row?.attempt_count ?? 0,
+      last_attempt_at: row?.last_attempt_at ?? null,
+      // The server (claim RPC) remains the authority on cool-downs and idempotency.
+      can_retry: delivery === 'not_sent' || delivery === 'failed',
+    };
+  });
 }
 
 async function getAuthorizedEvidence(supabase, profile, role, letterId) {
@@ -512,7 +573,7 @@ async function handleRead(req, res, supabase, userSupabase, user, profile) {
   }
   if (action === 'student-course-options') {
     requireRole(profile, 'student');
-    return sendJson(res, 200, await getStudentCourseOptions(supabase, user.id));
+    return sendJson(res, 200, await getStudentCourseOptions(supabase, user.id, profile.program_id));
   }
   if (action === 'dean-letters') {
     requireRole(profile, 'dean');
@@ -535,6 +596,10 @@ async function handleRead(req, res, supabase, userSupabase, user, profile) {
   if (action === 'professor-letters') {
     requireRole(profile, 'professor');
     return sendJson(res, 200, await getProfessorLetters(supabase, user.id, letterId));
+  }
+  if (action === 'professor-notifications') {
+    requireRole(profile, 'professor');
+    return sendJson(res, 200, await getProfessorNotificationDeliveries(supabase, user.id));
   }
   if (action === 'professor-identity') {
     requireRole(profile, 'professor');
@@ -619,7 +684,7 @@ export async function handleStudentLetter(body, supabase, user, profile) {
   return data?.[0] || data;
 }
 
-async function handleDeanDecision(body, supabase, user, profile) {
+export async function handleDeanDecision(body, supabase, user, profile) {
   requireRole(profile, 'dean');
   const letterId = body?.letterId;
   const decision = body?.decision;
@@ -645,6 +710,42 @@ async function handleDeanDecision(body, supabase, user, profile) {
   if (error?.code === 'P0001'
       && error.message === 'Letter was not found or is no longer pending.') {
     throw new ApiError(409, 'This letter is no longer pending review.');
+  }
+  if (error?.code === 'P0001'
+      && error.message === 'The recorded Professor for this letter is unavailable.') {
+    throw new ApiError(409, 'This letter cannot be approved because its recorded Professor recipient is no longer a Professor account. Disapprove it or contact an administrator.');
+  }
+  if (error) throw error;
+  return data?.[0] || data;
+}
+
+export async function handleProfessorDecision(body, supabase, user, profile) {
+  requireRole(profile, 'professor');
+  const letterId = body?.letterId;
+  const decision = body?.decision;
+  const comment = typeof body?.comment === 'string' ? body.comment.trim() : '';
+  if (typeof letterId !== 'string'
+      || !uuidPattern.test(letterId)
+      || !['approved', 'disapproved'].includes(decision)
+      || comment.length > 2000) {
+    throw new ApiError(400, 'A valid letter ID and decision are required.');
+  }
+  const eventId = randomUUID();
+  const args = {
+    p_professor_id: user.id,
+    p_letter_id: letterId,
+    p_decision: decision,
+    p_event_id: eventId,
+    p_professor_comment_envelope: encryptText(comment || null, 'excuse_letters', letterId, 'professor_comment'),
+    p_event_comment_envelope: encryptText(comment || null, 'letter_status_events', eventId, 'comment'),
+  };
+  const { data, error } = await supabase.rpc('decide_excuse_letter_as_professor_encrypted', args);
+  if (error?.code === '42501') {
+    throw new ApiError(404, 'The letter was not found or is not accessible.');
+  }
+  if (error?.code === 'P0001'
+      && error.message === 'Letter was not found or is no longer awaiting Professor review.') {
+    throw new ApiError(409, 'This letter is no longer awaiting your review.');
   }
   if (error) throw error;
   return data?.[0] || data;
@@ -704,6 +805,9 @@ export default async function handler(req, res) {
     }
     if (req.body?.action === 'decide-letter') {
       return sendJson(res, 200, await handleDeanDecision(req.body, supabase, user, profile));
+    }
+    if (req.body?.action === 'professor-decide-letter') {
+      return sendJson(res, 200, await handleProfessorDecision(req.body, supabase, user, profile));
     }
     if (req.body?.action === 'create-evidence-metadata') {
       return sendJson(res, 201, await handleEvidenceMetadata(req.body, supabase, user, profile));

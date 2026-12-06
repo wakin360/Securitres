@@ -3,6 +3,10 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { createRegistrationHandler } from '../api/registration.js';
 
+// These tests cover the legacy Professor-created Student path, which is now off by default
+// (invitation-only). It is re-enabled here so its existing safeguards stay tested.
+process.env.SECURITRES_ALLOW_PROFESSOR_CREATED_STUDENTS = '1';
+
 const deanId = '00000000-0000-4000-8000-000000000001';
 const professorId = '00000000-0000-4000-8000-000000000002';
 const studentId = '00000000-0000-4000-8000-000000000003';
@@ -779,4 +783,28 @@ test('an existing Student found during an account-creation race is reused withou
     type === 'rpc'
     && ['enroll_student_in_assigned_courses', 'cancel_registration_request'].includes(name)
   )), true);
+});
+
+test('by default a Professor can no longer create a new Student account with a temporary password (invitation-only)', async () => {
+  const previous = process.env.SECURITRES_ALLOW_PROFESSOR_CREATED_STUDENTS;
+  delete process.env.SECURITRES_ALLOW_PROFESSOR_CREATED_STUDENTS;
+  try {
+    const { dependencies, calls } = createDependencies({ callerRole: 'professor' });
+    const response = await invoke(dependencies, 'POST', {
+      action: 'register-student',
+      email: 'brand.new@ua.edu.ph',
+      fullName: 'Brand New',
+      studentNumber: '2026-0999',
+      temporaryPassword: 'professor-chosen-password',
+      homeProgramId: programId,
+      courseIds: [courseId],
+    });
+    assert.equal(response.statusCode, 410);
+    assert.match(response.body.error, /created by invitation/);
+    assert.equal(calls.some(({ type }) => type === 'createUser'), false, 'no Auth account was created');
+    assert.equal(calls.some(({ type, name }) => type === 'rpc' && name === 'prepare_registration_request'), false);
+  } finally {
+    if (previous === undefined) delete process.env.SECURITRES_ALLOW_PROFESSOR_CREATED_STUDENTS;
+    else process.env.SECURITRES_ALLOW_PROFESSOR_CREATED_STUDENTS = previous;
+  }
 });

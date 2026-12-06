@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { inviteStudent, listStudentInvitations } from '../services/invitations.js';
 import { getRegistrationOptions, submitRegistrationAction } from '../services/registration.js';
 
 function toggleSelection(values, value) {
@@ -91,6 +92,46 @@ export function RegistrationWorkspace({ role }) {
   const [revokeProgramId, setRevokeProgramId] = useState('');
   const [existingStudentCourses, setExistingStudentCourses] = useState([]);
   const [refreshVersion, setRefreshVersion] = useState(0);
+  const [inviteProgramId, setInviteProgramId] = useState('');
+  const [inviteBusy, setInviteBusy] = useState(false);
+  const [inviteError, setInviteError] = useState('');
+  const [inviteNotice, setInviteNotice] = useState('');
+  const [invitations, setInvitations] = useState([]);
+  const [invitationsStatus, setInvitationsStatus] = useState('idle');
+  const [invitationsVersion, setInvitationsVersion] = useState(0);
+
+  useEffect(() => {
+    if (role !== 'professor') return undefined;
+    let active = true;
+    setInvitationsStatus('loading');
+    listStudentInvitations()
+      .then((rows) => { if (active) { setInvitations(Array.isArray(rows) ? rows : []); setInvitationsStatus('ready'); } })
+      .catch(() => { if (active) { setInvitations([]); setInvitationsStatus('error'); } });
+    return () => { active = false; };
+  }, [role, invitationsVersion]);
+
+  async function handleInviteSubmit(event) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const email = String(new FormData(form).get('email') || '').trim();
+    setInviteBusy(true);
+    setInviteError('');
+    setInviteNotice('');
+    try {
+      const result = await inviteStudent({ email, programId: inviteProgramId });
+      if (result?.emailSent) {
+        form.reset();
+        setInviteNotice(result.message || 'Invitation sent.');
+      } else {
+        setInviteError(result?.message || 'The invitation was created, but the e-mail could not be sent.');
+      }
+    } catch (submitError) {
+      setInviteError(submitError.message || 'The invitation could not be sent.');
+    } finally {
+      setInviteBusy(false);
+      setInvitationsVersion((value) => value + 1);
+    }
+  }
 
   useEffect(() => {
     let active = true;
@@ -106,6 +147,7 @@ export function RegistrationWorkspace({ role }) {
         const programIds = (result?.programs || []).map((program) => program.id);
         setCourseProgramId((current) => programIds.includes(current) ? current : programIds[0] || '');
         setStudentHomeProgram((current) => programIds.includes(current) ? current : programIds[0] || '');
+        setInviteProgramId((current) => programIds.includes(current) ? current : programIds[0] || '');
         setRevokeProgramId((current) => programIds.includes(current) ? current : programIds[0] || '');
         setOptionsStatus('ready');
         setOptionsError('');
@@ -290,7 +332,7 @@ export function RegistrationWorkspace({ role }) {
       <div className="page-heading">
         <div>
           <div className="eyebrow">Account administration</div>
-          <h1>{role === 'dean' ? 'Professor and course management' : 'Student registration'}</h1>
+          <h1>{role === 'dean' ? 'Professor and course management' : 'Student invitations and enrollment'}</h1>
           <p className="subtitle">Actions are checked against your current program and course authorizations.</p>
         </div>
         <button
@@ -409,37 +451,43 @@ export function RegistrationWorkspace({ role }) {
 
       {role === 'professor' && optionsStatus === 'ready' && (
         <div className="registration-grid professor-registration-grid">
-          <section className="panel form-panel">
-            <h2 className="section-title">Register a new Student</h2>
-            <p className="field-hint">A temporary password is used only for new accounts. Enter identity details for a new or incomplete Student profile; existing encrypted identity and home program are kept. Existing account passwords are never changed.</p>
-            <form className="registration-form" onSubmit={handleStudentSubmit}>
-              <div className="field"><label htmlFor="student-full-name">Student name</label><input id="student-full-name" name="fullName" autoComplete="name" maxLength={160} /></div>
-              <div className="field"><label htmlFor="student-number">Student number</label><input id="student-number" name="studentNumber" inputMode="text" maxLength={80} /></div>
-              <div className="field"><label htmlFor="student-email">Student email</label><input id="student-email" name="email" type="email" autoComplete="email" required maxLength={254} /></div>
-              <div className="field"><label htmlFor="student-temporary-password">Temporary Password (new accounts only)</label><input id="student-temporary-password" name="temporaryPassword" type="password" autoComplete="new-password" maxLength={128} /></div>
+          <section className="panel form-panel" aria-labelledby="invite-student-title">
+            <h2 className="section-title" id="invite-student-title">Invite a Student</h2>
+            <p className="field-hint">The Student receives a private, single-use link (valid for 72 hours) to create their own account with their name, student number and password. Inviting does not enroll them in any course.</p>
+            <form className="registration-form" onSubmit={handleInviteSubmit}>
+              <div className="field"><label htmlFor="invite-student-email">Student email</label><input id="invite-student-email" name="email" type="email" autoComplete="off" required maxLength={254} /></div>
               <ProgramOptions
                 programs={options.programs}
-                value={studentHomeProgram}
-                onChange={setStudentHomeProgram}
-                id="student-home-program"
+                value={inviteProgramId}
+                onChange={setInviteProgramId}
+                id="invite-student-program"
               />
-              <SelectionList
-                id="new-student-course"
-                label="Courses to enroll"
-                items={options.courses}
-                selected={studentCourses}
-                onChange={setStudentCourses}
-                getLabel={(course) => `${course.course_code} · ${course.course_name}`}
-              />
-              <p className="field-hint">Course selections may be from any program where you currently have an active authorization.</p>
-              <button className="primary" type="submit" disabled={loading || !studentHomeProgram || !studentCourses.length}>
-                {busyAction === 'register-student' ? 'Saving…' : 'Register / enroll Student'}
+              <button className="primary" type="submit" disabled={inviteBusy || !inviteProgramId}>
+                {inviteBusy ? 'Sending…' : 'Send invitation'}
               </button>
+              {inviteNotice && <p className="student-evidence-success" role="status">{inviteNotice}</p>}
+              {inviteError && <p className="student-data-error" role="alert">{inviteError}</p>}
             </form>
+            <h3 className="section-title">Your invitations</h3>
+            {invitationsStatus === 'loading' && <p className="field-hint" role="status">Loading invitations…</p>}
+            {invitationsStatus === 'error' && <p className="student-data-error" role="alert">Invitations could not be loaded.</p>}
+            {invitationsStatus === 'ready' && invitations.length === 0 && <p className="field-hint">No invitations yet.</p>}
+            {invitationsStatus === 'ready' && invitations.length > 0 && (
+              <ul className="invitation-list" aria-label="Student invitations">
+                {invitations.map((invitation) => (
+                  <li key={invitation.id}>
+                    <strong>{invitation.email}</strong>
+                    <span>{invitation.program_name || '—'}</span>
+                    <span className={`invitation-status ${invitation.status}`}>{{ pending: 'Pending', used: 'Registered', revoked: 'Replaced', expired: 'Expired' }[invitation.status] || invitation.status}</span>
+                    {invitation.status === 'pending' && invitation.email_delivery === 'failed' && <span className="student-data-error">E-mail failed — send again</span>}
+                  </li>
+                ))}
+              </ul>
+            )}
           </section>
           <section className="panel form-panel">
             <h2 className="section-title">Enroll an existing Student</h2>
-            <p className="field-hint">The existing account is reused. Its home program remains unchanged.</p>
+            <p className="field-hint">Links an existing Student account to one of your course offerings. Only courses of the Student's own academic program are accepted; duplicate enrollments are ignored.</p>
             <form className="registration-form" onSubmit={handleExistingStudentSubmit}>
               <div className="field"><label htmlFor="existing-student-email">Student email</label><input id="existing-student-email" name="email" type="email" autoComplete="email" required maxLength={254} /></div>
               <SelectionList
