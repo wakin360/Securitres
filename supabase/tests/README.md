@@ -135,8 +135,8 @@ select pg_catalog.to_regclass('public.account_invitations') is not null as table
   uses *Enroll an existing Student* for each course.
 * **Professor** (developers): `node scripts/invite-professor.js professor@school.edu` with
   `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `APP_URL`, `GMAIL_USER`, `GMAIL_APP_PASSWORD` set in
-  your own shell (`--no-email` prints the link instead). After registration, grant programs and
-  courses as before (Dean → Registration, or the existing SQL/RPCs).
+  your own shell (`--no-email` prints the link instead), or use the developer page `/admin`.
+  After registration, add them to courses on `/admin` (this also grants the course's program).
 * **Dean**: unchanged (manual in Supabase Auth + SQL; `dean_program_assignments`).
 
 ### Invitation guarantees (all enforced in the database or server, proven by the scenarios)
@@ -146,3 +146,19 @@ never in a URL query or server log (fragment + POST body) · role and program co
 invitation, never the request · re-checks the inviting Professor's program authorization at
 completion · cannot take over an existing or non-blank account · a new invitation replaces a
 pending one · student-number uniqueness enforced · no table access for signed-in users.
+
+## Developer page (20261206191106)
+
+Course and Professor setup moved from the Dean's Registration screen to `/admin`. Deans no longer
+see a Registration tab, and the six Dean course/program functions are revoked from `authenticated`.
+
+* Access: set `ADMIN_EMAILS` in Vercel (Production) to a comma-separated list of developer
+  e-mails, then redeploy. The server checks it on every request, and the account's e-mail must be
+  confirmed. Empty or unset means nobody can use the page. Developers sign in with their normal
+  Supabase account (any role); its profile id is recorded as `assigned_by` / `revoked_by`.
+* The page calls `admin_overview`, `admin_create_course`, `admin_add_professor_to_course`,
+  `admin_grant_professor_program` and `admin_revoke_professor_program`, all executable only with
+  the service-role key, and can invite Professors.
+* Adding a Professor to a course that already has one creates a new `OFFERING-n` offering, so the
+  current Professor keeps their Students and letters (same rule as before).
+* The migration changes schema and grants only; no row is modified or deleted.

@@ -1840,7 +1840,7 @@ export default function App() {
           <div className="brand"><img className="brand-mark" src={logo} alt="University of the Assumption seal" /><div><div className="brand-name">University of the<br />Assumption</div><div className="brand-sub">Pampanga · Student Affairs</div></div></div>
           <div className="side-label">Workspace</div>
           <nav className="nav" aria-label="Main navigation">
-            {[['dashboard', 'OV', 'Overview'], ['letters', 'EL', roleCopy[6]], ...(profileRole === 'student' ? [['history', 'HI', 'Letter history']] : profileRole === 'dean' ? [['history', 'HI', 'Letter History']] : []), ...(profileRole === 'dean' || profileRole === 'professor' ? [['registration', 'RG', 'Registration']] : [])].map(([key, icon, label]) => (
+            {[['dashboard', 'OV', 'Overview'], ['letters', 'EL', roleCopy[6]], ...(profileRole === 'student' ? [['history', 'HI', 'Letter history']] : profileRole === 'dean' ? [['history', 'HI', 'Letter History']] : []), ...(profileRole === 'professor' ? [['registration', 'RG', 'Registration']] : [])].map(([key, icon, label]) => (
               <button className={screen === key || (screen === 'submit' && key === 'letters') ? 'active' : ''} data-screen={key} key={key} onClick={() => navigate(key)} type="button">
                 <span className="nav-icon">{icon}</span>{label}{key === 'letters' && <span className="nav-count">{pendingCount}</span>}
               </button>
@@ -1971,7 +1971,7 @@ export default function App() {
                 <LetterTable items={historyLetters} mode={profileRole === 'student' ? 'student' : 'history'} profileRole={profileRole} onOpen={openLetter} emptyText={profileRole === 'dean' ? deanLettersStatus === 'loading' ? 'Loading letters…' : deanLettersStatus === 'error' ? 'Letter history could not be loaded.' : 'No letters match this view.' : profileRole === 'student' && studentLettersStatus === 'loading' ? 'Loading your letters…' : profileRole === 'student' && studentLettersStatus === 'error' ? studentLettersError : 'No letters to show yet.'} />
               </section>
             </section>}
-            {screen === 'registration' && (profileRole === 'dean' || profileRole === 'professor') && <RegistrationWorkspace role={profileRole} />}
+            {screen === 'registration' && profileRole === 'professor' && <RegistrationWorkspace role={profileRole} />}
             {screen === 'submit' && profileRole === 'student' && <section className="screen active"><div className="page-heading"><div><div className="eyebrow">Student services · New request</div><h1>Submit an excuse letter</h1><p className="subtitle">Choose an enrolled course, then its Professor, and enter your section.</p></div></div>
               <div className="letter-layout">
                 <form className="panel form-panel" onSubmit={handleSubmitLetter}>

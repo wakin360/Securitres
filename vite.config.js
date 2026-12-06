@@ -14,10 +14,12 @@ const serverEnvironmentKeys = [
   'GMAIL_APP_PASSWORD',
   'APP_URL',
   'CRON_SECRET',
+  'ADMIN_EMAILS',
 ];
 const localApiRoutes = new Map([
   ['/api/secure-data', fileURLToPath(new URL('./api/secure-data.js', import.meta.url))],
   ['/api/registration', fileURLToPath(new URL('./api/registration.js', import.meta.url))],
+  ['/api/admin', fileURLToPath(new URL('./api/admin.js', import.meta.url))],
   ['/api/invitations', fileURLToPath(new URL('./api/invitations.js', import.meta.url))],
   ['/api/notify-student-decision', fileURLToPath(new URL('./api/notify-student-decision.js', import.meta.url))],
   ['/api/send-dean-daily-digest', fileURLToPath(new URL('./api/send-dean-daily-digest.js', import.meta.url))],
@@ -167,6 +169,7 @@ export default defineConfig(({ mode, command, isPreview }) => {
           dean: page('./dean.html'),
           professor: page('./professor.html'),
           register: page('./register.html'),
+          admin: page('./admin.html'),
         },
       },
     },

@@ -226,8 +226,7 @@ test('Dean course operations preserve assignments, scope Professors by program, 
   assert.match(addProfessorBody, /pg_advisory_xact_lock/);
   assert.match(courseCreateBody, /This course already exists/);
   assert.match(courseCreateBody, /can_dean_access_program/);
-  assert.match(registrationApi, /add_professor_to_existing_course/);
-  assert.match(registrationUi, /Add another Professor/);
-  assert.match(registrationUi, /programIds: \[\.\.\.new Set\(options\.courses/);
-  assert.match(registrationUi, /setStudentHomeProgram\(\(current\) => programIds\.includes\(current\) \? current : programIds\[0\]/);
+  // These Dean functions are kept for history but no longer callable by clients (developer page).
+  assert.doesNotMatch(registrationApi, /add_professor_to_existing_course/);
+  assert.doesNotMatch(registrationUi, /Add another Professor/);
 });
