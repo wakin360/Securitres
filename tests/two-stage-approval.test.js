@@ -11,7 +11,7 @@ import {
 } from '../api/secure-data.js';
 
 const migration = await readFile(
-  new URL('../supabase/migrations/20261207000000_two_stage_excuse_letter_approval.sql', import.meta.url),
+  new URL('../supabase/migrations/20261206162521_two_stage_excuse_letter_approval.sql', import.meta.url),
   'utf8',
 );
 const notifyApi = await readFile(new URL('../api/notify-student-decision.js', import.meta.url), 'utf8');

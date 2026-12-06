@@ -3,8 +3,23 @@
 Branch: `feature/two-stage-invitations` (commit `acb4cb7`).
 Production today: Supabase project `hpcakmnjsnwjqtdoqxwx` (UAel), Vercel serves commit `7595d46`.
 
-Nothing in this file has been done yet. Every step that touches production needs an explicit
-"go" from the project owner.
+## Status: rolled out on 2026-12-07
+
+- No `pg_dump` backup was taken (the owner's decision). Before migrating, the key tables
+  (letters, events, profiles, courses, enrollments, evidence, contacts and decision
+  notifications) were copied into the private schema `rollout_backup_20261207`. Drop it once
+  the release is confirmed.
+- The migrations were applied with `apply_migration` and recorded as `20261206162315`
+  (simplify), `20261206162521` (two-stage) and `20261206162637` (invitations). The repository
+  files were renamed to match. The SQL comments in the two-stage file were not sent;
+  the statements are identical.
+- `main` was merged at `939605b`, and Vercel deployed it to Production.
+- Verified afterwards: all 26 letters are unchanged compared with the snapshot and all have a
+  recipient; the two-stage checks and transition trigger are present; `account_invitations`
+  exists and clients cannot read it; the legacy `decide_excuse_letter` is no longer executable
+  by clients; the live `/api/invitations` responds.
+
+The steps below are kept for reference.
 
 ## Why this has to be one short window
 

@@ -18,7 +18,7 @@ const app = await readFile(new URL('../src/App.jsx', import.meta.url), 'utf8');
 const registrationApi = await readFile(new URL('../api/registration.js', import.meta.url), 'utf8');
 const registrationUi = await readFile(new URL('../src/components/RegistrationWorkspace.jsx', import.meta.url), 'utf8');
 const migration = await readFile(
-  new URL('../supabase/migrations/20261204000000_simplify_academic_workflows.sql', import.meta.url),
+  new URL('../supabase/migrations/20261206162315_simplify_academic_workflows.sql', import.meta.url),
   'utf8',
 );
 const studentId = '00000000-0000-4000-8000-000000000001';

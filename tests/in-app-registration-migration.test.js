@@ -15,15 +15,15 @@ const profileMigration = await readFile(
   'utf8',
 );
 const identityProvisioningMigration = await readFile(
-  new URL('../supabase/migrations/20261205000000_registration_identity_provisioning.sql', import.meta.url),
+  new URL('../supabase/migrations/20261205143610_registration_identity_provisioning.sql', import.meta.url),
   'utf8',
 );
 const legacyRegistrationCleanupMigration = await readFile(
-  new URL('../supabase/migrations/20261206000000_revoke_legacy_registration_rpc.sql', import.meta.url),
+  new URL('../supabase/migrations/20261205143857_revoke_legacy_registration_rpc.sql', import.meta.url),
   'utf8',
 );
 const identityServiceRoleCompatibilityMigration = await readFile(
-  new URL('../supabase/migrations/20261207000000_registration_identity_service_role_key_compat.sql', import.meta.url),
+  new URL('../supabase/migrations/20261205150857_registration_identity_service_role_key_compat.sql', import.meta.url),
   'utf8',
 );
 

@@ -218,7 +218,7 @@ function parentContactSchemaFailureMessage(error) {
     && message.includes('excuse_letter_contacts');
 
   if (missingContactFunction) {
-    return 'Student Professor and section selection is not enabled in the database yet. Apply migration 20261204000000_simplify_academic_workflows.sql, then retry.';
+    return 'Student Professor and section selection is not enabled in the database yet. Apply migration 20261206162315_simplify_academic_workflows.sql, then retry.';
   }
   if (missingContactRelation) {
     return 'Parent/guardian contact support is not enabled in the database yet. Apply migration 20261112180000_parent_guardian_contact.sql, then retry.';
