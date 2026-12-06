@@ -31,7 +31,7 @@ apply() { $P -d "$DB" -f "$1" >"$TMP/out" 2>&1 || { echo "FAILED: $2"; head -8 "
 
 for f in $(ls "$ROOT"/supabase/migrations/*.sql | sort); do
   b="$(basename "$f")"
-  case "$b" in 20261205150857*|20261206*|20261207*|20261208*) continue ;; esac   # registration-only; later ones are applied below/skipped
+  case "$b" in 20261205150857*|20261206060432*|20261206162521*|20261206162637*) continue ;; esac   # registration-only; later ones are applied below/skipped
 
   # Workaround 1: reconciliation migrations only exist to repair production's historic drift;
   # on a fresh replay the repository chain already reaches their end state and they abort.
@@ -72,7 +72,7 @@ SQL
 done
 
 
-MIG="$ROOT/supabase/migrations/20261207000000_two_stage_excuse_letter_approval.sql"
+MIG="$ROOT/supabase/migrations/20261206162521_two_stage_excuse_letter_approval.sql"
 NEG_FAIL=0
 echo "---- migration preflight (negative cases, real PostgreSQL) ----"
 # expect_abort <label> <setup sql> <expected message fragment>
@@ -103,13 +103,13 @@ expect_abort "unexpected SQL caller of the claim RPC" "CREATE FUNCTION public.zz
 expect_abort "claim RPC with an unreviewed result shape" "DROP FUNCTION public.claim_student_decision_notification(uuid, uuid); CREATE FUNCTION public.claim_student_decision_notification(p_letter_id uuid, p_dean_id uuid) RETURNS TABLE (outcome text) LANGUAGE sql AS \$\$ SELECT 'x'::text \$\$" "unreviewed result shape"
 expect_abort "another function updates excuse_letters.status" "CREATE FUNCTION public.zz_sets_status() RETURNS void LANGUAGE sql AS \$\$ UPDATE public.excuse_letters SET status = 'approved' \$\$" "another function updates excuse_letters.status"
 expect_abort "prerequisite migration (simplify) missing" "ALTER TABLE public.excuse_letters DROP COLUMN student_section CASCADE" "apply 20261204000000_simplify_academic_workflows.sql first"
-MIG="$ROOT/supabase/migrations/20261208000000_account_invitations_and_program_scoping.sql"
+MIG="$ROOT/supabase/migrations/20261206162637_account_invitations_and_program_scoping.sql"
 expect_abort "20261208 before 20261207 (prerequisite missing)" "SELECT 1" "apply 20261207000000_two_stage_excuse_letter_approval.sql first"
-MIG="$ROOT/supabase/migrations/20261207000000_two_stage_excuse_letter_approval.sql"
+MIG="$ROOT/supabase/migrations/20261206162521_two_stage_excuse_letter_approval.sql"
 [ "$NEG_FAIL" = "0" ] || { echo "negative preflight cases FAILED"; exit 1; }
 
-apply "$ROOT/supabase/migrations/20261207000000_two_stage_excuse_letter_approval.sql" "20261207000000_two_stage_excuse_letter_approval.sql"
-apply "$ROOT/supabase/migrations/20261208000000_account_invitations_and_program_scoping.sql" "20261208000000_account_invitations_and_program_scoping.sql"
+apply "$ROOT/supabase/migrations/20261206162521_two_stage_excuse_letter_approval.sql" "20261207000000_two_stage_excuse_letter_approval.sql"
+apply "$ROOT/supabase/migrations/20261206162637_account_invitations_and_program_scoping.sql" "20261208000000_account_invitations_and_program_scoping.sql"
 echo "---- scenarios (real PostgreSQL) ----"
 $P -d "$DB" -f "$ROOT/supabase/tests/two_stage_approval.pg.sql" 2>&1 | grep -v "^NOTICE\|^DETAIL\|NOTICE:\|drop cascades\|^$" | tee "$TMP/report"
 grep -q "ERROR" "$TMP/report" && exit 1
