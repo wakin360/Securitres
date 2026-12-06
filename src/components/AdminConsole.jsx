@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { getSupabaseClient } from '../lib/supabase.js';
 import { requestSecureApi } from '../services/secureApi.js';
+import { PasswordInput } from './PasswordInput.jsx';
 
 // Developer-only page. The server decides who may use it (ADMIN_EMAILS); this page only
 // signs in and shows what the server returns.
@@ -45,7 +46,7 @@ function SignIn({ onSignedIn }) {
       <h1 id="admin-title">Developer tools</h1>
       <form onSubmit={handleSubmit}>
         <div className="field"><label htmlFor="admin-email">E-mail</label><input id="admin-email" name="email" type="email" autoComplete="username" required disabled={busy} /></div>
-        <div className="field"><label htmlFor="admin-password">Password</label><input id="admin-password" name="password" type="password" autoComplete="current-password" required disabled={busy} /></div>
+        <div className="field"><label htmlFor="admin-password">Password</label><PasswordInput id="admin-password" name="password" autoComplete="current-password" required disabled={busy} /></div>
         {error && <p className="student-data-error" role="alert">{error}</p>}
         <button className="primary" type="submit" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</button>
       </form>

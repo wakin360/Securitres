@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { acceptInvitation, describeInvitation } from '../services/invitations.js';
+import { PasswordInput } from './PasswordInput.jsx';
 
 // Reads the one-time token from the URL fragment (#token=...) and immediately removes it from
 // the address bar and history, so it is not bookmarked, shared or leaked. The token is only a
@@ -89,8 +90,8 @@ export function InvitationRegistration() {
               {invitation.role === 'student' && (
                 <div className="field"><label htmlFor="register-student-number">Student ID / student number</label><input id="register-student-number" name="studentNumber" required maxLength={80} disabled={busy} /></div>
               )}
-              <div className="field"><label htmlFor="register-password">Password</label><input id="register-password" name="password" type="password" autoComplete="new-password" required minLength={8} maxLength={128} disabled={busy} /></div>
-              <div className="field"><label htmlFor="register-password-confirmation">Confirm password</label><input id="register-password-confirmation" name="passwordConfirmation" type="password" autoComplete="new-password" required minLength={8} maxLength={128} disabled={busy} /></div>
+              <div className="field"><label htmlFor="register-password">Password</label><PasswordInput id="register-password" name="password" autoComplete="new-password" required minLength={8} maxLength={128} disabled={busy} /></div>
+              <div className="field"><label htmlFor="register-password-confirmation">Confirm password</label><PasswordInput id="register-password-confirmation" name="passwordConfirmation" autoComplete="new-password" required minLength={8} maxLength={128} disabled={busy} /></div>
               {error && <p className="student-data-error" role="alert">{error}</p>}
               <button className="primary" type="submit" disabled={busy}>{busy ? 'Creating your account…' : 'Create account'}</button>
             </form>

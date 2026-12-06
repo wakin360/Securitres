@@ -162,3 +162,16 @@ see a Registration tab, and the six Dean course/program functions are revoked fr
 * Adding a Professor to a course that already has one creates a new `OFFERING-n` offering, so the
   current Professor keeps their Students and letters (same rule as before).
 * The migration changes schema and grants only; no row is modified or deleted.
+
+## Password reset (20261207130000)
+
+* "Forgot your password?" on the sign-in page opens `/reset-password`. `/api/password-reset`
+  creates a Supabase recovery token (`auth.admin.generateLink`) and e-mails the link through the
+  same Gmail sender (`GMAIL_USER`, `GMAIL_APP_PASSWORD`, `APP_URL`). No Supabase e-mail or
+  redirect-URL settings are needed.
+* The answer is identical whether or not the account exists. `claim_password_reset_slot`
+  allows one e-mail per address per 2 minutes, 5 per hour, and 60 per hour site-wide. It stores
+  only SHA-256 hashes of addresses and deletes rows older than a day.
+* The link carries the token in the URL fragment. The page removes it from the address bar,
+  exchanges it with `verifyOtp` only when the new password is submitted, then signs the account
+  out everywhere.

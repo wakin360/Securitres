@@ -46,6 +46,7 @@ import {
 } from './utils/professorIdentityState.js';
 import { ProfessorIdentityCell } from './components/ProfessorIdentityCell.js';
 import { RegistrationWorkspace } from './components/RegistrationWorkspace.jsx';
+import { PasswordInput } from './components/PasswordInput.jsx';
 
 const STORAGE_KEYS = {
   letters: 'ua-excuse-letters-v1',
@@ -1817,8 +1818,9 @@ export default function App() {
               ? 'Sign in with your university account.'
               : 'Sign-in is unavailable until Supabase is configured.'}</p>
             <div className="field"><label htmlFor="login-email">University email</label><input id="login-email" name="email" type="email" autoComplete="username" required disabled={!isSupabaseConfigured || authLoading} placeholder="example@ua.edu.ph" /></div>
-            <div className="field"><label htmlFor="login-password">Password</label><input id="login-password" name="password" type="password" autoComplete="current-password" required disabled={!isSupabaseConfigured || authLoading} placeholder="Enter your password" /></div>
+            <div className="field"><label htmlFor="login-password">Password</label><PasswordInput id="login-password" name="password" autoComplete="current-password" required disabled={!isSupabaseConfigured || authLoading} placeholder="Enter your password" /></div>
             <button className="primary login-submit" type="submit" disabled={!isSupabaseConfigured || authLoading}>{authLoading ? 'Signing in…' : 'Sign in'}</button>
+            <a className="login-forgot" href="/reset-password.html">Forgot your password?</a>
             {authError && <p className="login-error" role="alert">{authError}</p>}
           </form>
         </div>
