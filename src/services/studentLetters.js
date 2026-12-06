@@ -2,17 +2,11 @@ import { getSupabaseClient } from '../lib/supabase.js';
 import { getSecureData, postSecureData } from './secureApi.js';
 import { uploadStudentEvidence, validateEvidenceFile } from './studentEvidence.js';
 
-const courseSelection = 'course_offerings (id, course_code, course_name, section)';
-
 export async function getStudentCourses(studentId) {
-  const { data, error } = await getSupabaseClient()
-    .from('course_enrollments')
-    .select(`course_id, ${courseSelection}`)
-    .eq('student_id', studentId)
-    .order('course_id');
-
+  const { data: { user }, error } = await getSupabaseClient().auth.getUser();
   if (error) throw error;
-  return data.map((enrollment) => enrollment.course_offerings);
+  if (!user || user.id !== studentId) throw new Error('You can only load your own courses.');
+  return getSecureData('student-course-options');
 }
 
 export async function getStudentLetters(studentId) {
@@ -31,6 +25,8 @@ function requireAssignedProgram(programId) {
 export async function createStudentLetter({
   programId,
   courseId,
+  professorId,
+  studentSection,
   absenceStart,
   absenceEnd,
   reason,
@@ -41,6 +37,14 @@ export async function createStudentLetter({
   if (!enrolledCourses.some((course) => course.id === courseId)) {
     throw new Error('Choose a course in which you are currently enrolled.');
   }
+  const selectedCourse = enrolledCourses.find((course) => course.id === courseId);
+  if (!professorId || selectedCourse.professor_id !== professorId) {
+    throw new Error('Choose a Professor who teaches the selected course.');
+  }
+  const normalizedStudentSection = String(studentSection || '').trim();
+  if (!normalizedStudentSection || normalizedStudentSection.length > 40) {
+    throw new Error('Enter your section using 1 to 40 characters.');
+  }
   const normalizedParentGuardianPhone = String(parentGuardianPhone || '').trim();
   if (!normalizedParentGuardianPhone || normalizedParentGuardianPhone.length > 40) {
     throw new Error('Enter a parent or guardian phone number of 40 characters or fewer.');
@@ -48,6 +52,8 @@ export async function createStudentLetter({
 
   const data = await postSecureData('create-student-letter', {
     courseId,
+    professorId,
+    studentSection: normalizedStudentSection,
     absenceStart,
     absenceEnd,
     reason,
@@ -55,7 +61,9 @@ export async function createStudentLetter({
   });
   return {
     ...data,
-    course_offerings: enrolledCourses.find((course) => course.id === courseId),
+    course_offerings: selectedCourse,
+    recipient_professor_name: selectedCourse.professor_name,
+    student_section: normalizedStudentSection,
   };
 }
 
@@ -78,6 +86,8 @@ export class StudentLetterSubmissionError extends Error {
 export async function createStudentLetterWithEvidence({
   programId,
   courseId,
+  professorId,
+  studentSection,
   absenceStart,
   absenceEnd,
   reason,
@@ -96,6 +106,8 @@ export async function createStudentLetterWithEvidence({
   const letter = await createStudentLetter({
     programId,
     courseId,
+    professorId,
+    studentSection,
     absenceStart,
     absenceEnd,
     reason,

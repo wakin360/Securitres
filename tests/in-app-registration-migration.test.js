@@ -14,6 +14,18 @@ const profileMigration = await readFile(
   new URL('../supabase/migrations/20261114194500_profile_loading_repair.sql', import.meta.url),
   'utf8',
 );
+const identityProvisioningMigration = await readFile(
+  new URL('../supabase/migrations/20261205000000_registration_identity_provisioning.sql', import.meta.url),
+  'utf8',
+);
+const legacyRegistrationCleanupMigration = await readFile(
+  new URL('../supabase/migrations/20261206000000_revoke_legacy_registration_rpc.sql', import.meta.url),
+  'utf8',
+);
+const identityServiceRoleCompatibilityMigration = await readFile(
+  new URL('../supabase/migrations/20261207000000_registration_identity_service_role_key_compat.sql', import.meta.url),
+  'utf8',
+);
 
 test('active Dean uniqueness is per program and preflights existing conflicts', () => {
   assert.match(migration, /GROUP BY program_id\s+HAVING count\(\*\) > 1/);
@@ -239,4 +251,36 @@ test('provisioning RPCs are caller-authenticated and not callable by service_rol
     assert.match(functionGrant, /REVOKE ALL/);
   }
   assert.match(provisioningMigration, /auth\.uid\(\)/);
+});
+
+test('identity completion is server-only and binds its authorization context to the authenticated actor', () => {
+  const functionStart = identityProvisioningMigration.indexOf(
+    'CREATE FUNCTION public.complete_registration_request_with_identity(',
+  );
+  const functionEnd = identityProvisioningMigration.indexOf('$function$;', functionStart);
+  const body = identityProvisioningMigration.slice(functionStart, functionEnd);
+  assert.match(body, /p_actor_id uuid/);
+  assert.doesNotMatch(body, /auth\.role\(\)/);
+  assert.match(body, /set_config\('request\.jwt\.claim\.sub', p_actor_id::text, true\)/);
+  assert.match(body, /set_config\('request\.jwt\.claim\.role', 'authenticated', true\)/);
+  assert.match(body, /request\.requested_by = \(SELECT auth\.uid\(\)\)/);
+  assert.match(
+    identityProvisioningMigration,
+    /REVOKE ALL ON FUNCTION public\.complete_registration_request_with_identity\([\s\S]*?FROM PUBLIC, anon, authenticated, service_role;\s+GRANT EXECUTE ON FUNCTION public\.complete_registration_request_with_identity\([\s\S]*?TO service_role;/,
+  );
+  assert.doesNotMatch(
+    identityProvisioningMigration,
+    /GRANT EXECUTE ON FUNCTION public\.complete_registration_request_with_identity\([\s\S]*?TO authenticated;/,
+  );
+  assert.doesNotMatch(
+    identityProvisioningMigration,
+    /REVOKE ALL ON FUNCTION public\.complete_registration_request\(uuid, uuid, jsonb\)/,
+  );
+  assert.match(
+    legacyRegistrationCleanupMigration,
+    /REVOKE ALL ON FUNCTION public\.complete_registration_request\(uuid, uuid, jsonb\)\s+FROM PUBLIC, anon, authenticated, service_role;/,
+  );
+  assert.match(identityServiceRoleCompatibilityMigration, /pg_catalog\.pg_get_functiondef/);
+  assert.match(identityServiceRoleCompatibilityMigration, /REVOKE ALL ON FUNCTION public\.complete_registration_request_with_identity/);
+  assert.match(identityServiceRoleCompatibilityMigration, /TO service_role;/);
 });

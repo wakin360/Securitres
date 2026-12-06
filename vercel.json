@@ -9,7 +9,8 @@
   "rewrites": [
     { "source": "/student", "destination": "/student.html" },
     { "source": "/dean", "destination": "/dean.html" },
-    { "source": "/professor", "destination": "/professor.html" }
+    { "source": "/professor", "destination": "/professor.html" },
+    { "source": "/register", "destination": "/register.html" }
   ],
   "headers": [
     {

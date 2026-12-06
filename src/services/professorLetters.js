@@ -1,11 +1,15 @@
 import { getSupabaseClient } from '../lib/supabase.js';
-import { getSecureData } from './secureApi.js';
+import { getSecureData, postSecureData } from './secureApi.js';
 
 const bucketName = 'excuse-evidence';
 const signedUrlLifetimeSeconds = 60;
 const pageSize = 500;
 const courseSelection = 'id, course_code, course_name, section';
-export function createProfessorLetterService(getClient = getSupabaseClient, requestSecureData = getSecureData) {
+export function createProfessorLetterService(
+  getClient = getSupabaseClient,
+  requestSecureData = getSecureData,
+  submitSecureData = postSecureData,
+) {
   async function getAuthenticatedProfessor() {
     const client = getClient();
     const { data: { user }, error: authError } = await client.auth.getUser();
@@ -99,13 +103,15 @@ export function createProfessorLetterService(getClient = getSupabaseClient, requ
 
     const { data: letter, error: letterError } = await client
       .from('excuse_letters')
-      .select('id')
+      .select('id, status')
       .eq('id', evidence.letter_id)
-      .eq('status', 'approved')
+      .in('status', ['dean_approved', 'approved'])
       .maybeSingle();
 
     if (letterError) throw letterError;
-    if (!letter) throw new Error('The approved letter was not found or is not accessible.');
+    // 'disapproved' is never Professor-visible (Dean rejection or Professor disapproval).
+    // Only columns granted to `authenticated` may be selected here; RLS decides the rest.
+    if (!letter) throw new Error('The letter was not found or is not accessible.');
 
     const { data, error } = await client.storage
       .from(bucketName)
@@ -115,7 +121,30 @@ export function createProfessorLetterService(getClient = getSupabaseClient, requ
     return data.signedUrl;
   }
 
+  // Delivery state of the Student e-mail for decisions this Professor made. Read from the
+  // database on every call, so it survives page reloads; contains no letter content.
+  async function getProfessorNotificationDeliveries() {
+    await getAuthenticatedProfessor();
+    return requestSecureData('professor-notifications');
+  }
+
+  async function submitProfessorDecision({ letterId, decision, comment }) {
+    if (!letterId) throw new Error('A letter ID is required.');
+    if (!['approved', 'disapproved'].includes(decision)) {
+      throw new Error('A valid decision is required.');
+    }
+
+    await getAuthenticatedProfessor();
+    return submitSecureData('professor-decide-letter', {
+      letterId,
+      decision,
+      comment: typeof comment === 'string' ? comment : '',
+    });
+  }
+
   return {
+    submitProfessorDecision,
+    getProfessorNotificationDeliveries,
     getProfessorCourses,
     getProfessorLetters,
     getProfessorLetterDetails,
@@ -127,6 +156,8 @@ export function createProfessorLetterService(getClient = getSupabaseClient, requ
 
 const professorLetterService = createProfessorLetterService();
 
+export const getProfessorNotificationDeliveries = (...args) => professorLetterService.getProfessorNotificationDeliveries(...args);
+export const submitProfessorDecision = (...args) => professorLetterService.submitProfessorDecision(...args);
 export const getProfessorCourses = (...args) => professorLetterService.getProfessorCourses(...args);
 export const getProfessorLetters = (...args) => professorLetterService.getProfessorLetters(...args);
 export const getProfessorLetterDetails = (...args) => professorLetterService.getProfessorLetterDetails(...args);

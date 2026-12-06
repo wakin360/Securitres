@@ -60,7 +60,8 @@ async function sendDecisionEmail(transporter, details, appOrigin) {
   const studentName = details.student_name?.trim() || 'Student';
   const submittedDate = formatDate(details.submitted_at);
   const reviewedDate = formatDate(details.decided_at);
-  const remarks = details.dean_comment?.trim() || 'No additional remarks were provided.';
+  const reviewerLabel = details.reviewer_role === 'professor' ? 'Professor' : 'Dean';
+  const remarks = details.reviewer_comment?.trim() || 'No additional remarks were provided.';
   const safeName = escapeHtml(studentName);
   const safeLetterId = escapeHtml(details.letter_id);
   const safeUrl = escapeHtml(letterUrl.toString());
@@ -68,10 +69,10 @@ async function sendDecisionEmail(transporter, details, appOrigin) {
   const introduction = isApproved
     ? 'Good news! Your excuse letter has been approved.'
     : 'Your excuse letter has been reviewed. Unfortunately, your submission has been rejected.';
-  const plainRemarks = isApproved ? [] : ['', "Dean's remarks:", remarks];
+  const plainRemarks = isApproved ? [] : ['', `${reviewerLabel}'s remarks:`, remarks];
   const htmlRemarks = isApproved
     ? ''
-    : `<p style="font-size:14px;line-height:1.6"><strong>Dean's remarks:</strong><br>${safeRemarks}</p>`;
+    : `<p style="font-size:14px;line-height:1.6"><strong>${reviewerLabel}'s remarks:</strong><br>${safeRemarks}</p>`;
 
   await transporter.sendMail({
     from: `Securitres Notification System <${process.env.GMAIL_USER}>`,
@@ -152,7 +153,7 @@ export default async function handler(req, res) {
   }
 
   const accessToken = req.headers.authorization?.match(/^Bearer\s+(.+)$/i)?.[1];
-  if (!accessToken) return respond(res, 401, { error: 'Sign in as the Dean who made this decision.' });
+  if (!accessToken) return respond(res, 401, { error: 'Sign in as the reviewer who made this decision.' });
 
   const letterId = req.body?.letterId;
   if (typeof letterId !== 'string' || !letterIdPattern.test(letterId)) {
@@ -177,7 +178,7 @@ export default async function handler(req, res) {
     if (error || !data.user) return respond(res, 401, { error: 'Your sign-in session is invalid or expired.' });
     user = data.user;
   } catch (error) {
-    console.error('Could not verify the Dean session for student decision email.', { code: safeErrorCode(error) });
+    console.error('Could not verify the reviewer session for student decision email.', { code: safeErrorCode(error) });
     return respond(res, 502, { error: 'Could not verify your account. Please try again.' });
   }
 
@@ -186,11 +187,11 @@ export default async function handler(req, res) {
   try {
     const { data, error } = await supabase.rpc('claim_student_decision_notification', {
       p_letter_id: letterId,
-      p_dean_id: user.id,
+      p_actor_id: user.id,
     });
     if (error) {
       console.error('Could not claim the student decision email.', { code: error.code });
-      if (error.code === '42501') return respond(res, 403, { error: 'This decision is not available to your Dean account.' });
+      if (error.code === '42501') return respond(res, 403, { error: 'This decision is not available to your account.' });
       return respond(res, 500, { error: 'Could not prepare the student email.' });
     }
     claim = data?.[0];
@@ -218,7 +219,7 @@ export default async function handler(req, res) {
   try {
     const { data: letter, error: letterError } = await supabase
       .from('excuse_letters')
-      .select('id, student_id, dean_comment, dean_comment_envelope')
+      .select('id, student_id, dean_comment, dean_comment_envelope, professor_comment_envelope')
       .eq('id', letterId)
       .maybeSingle();
     if (letterError) throw letterError;
@@ -241,13 +242,22 @@ export default async function handler(req, res) {
         student.id,
         'full_name',
       ),
-      dean_comment: decryptText(
-        letter.dean_comment_envelope,
-        letter.dean_comment,
-        'excuse_letters',
-        letter.id,
-        'dean_comment',
-      ),
+      // The email carries the remarks of whoever made the final decision.
+      reviewer_comment: claim.reviewer_role === 'professor'
+        ? decryptText(
+          letter.professor_comment_envelope,
+          null,
+          'excuse_letters',
+          letter.id,
+          'professor_comment',
+        )
+        : decryptText(
+          letter.dean_comment_envelope,
+          letter.dean_comment,
+          'excuse_letters',
+          letter.id,
+          'dean_comment',
+        ),
     };
   } catch (error) {
     const errorCode = safeErrorCode(error);
