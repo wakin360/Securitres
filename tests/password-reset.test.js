@@ -101,7 +101,7 @@ test('link, e-mail and token parsing helpers', () => {
 });
 
 test('throttle migration stores only hashes and is server-only', async () => {
-  const migration = await read('../supabase/migrations/20261207130000_password_reset_throttle.sql');
+  const migration = await read('../supabase/migrations/20261206192614_password_reset_throttle.sql');
   assert.match(migration, /email_hash text NOT NULL CHECK \(email_hash ~ '\^\[0-9a-f\]\{64\}\$'\)/);
   assert.match(migration, /interval '2 minutes'/);
   assert.match(migration, />= 5/);

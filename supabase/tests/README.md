@@ -163,7 +163,7 @@ see a Registration tab, and the six Dean course/program functions are revoked fr
   current Professor keeps their Students and letters (same rule as before).
 * The migration changes schema and grants only; no row is modified or deleted.
 
-## Password reset (20261207130000)
+## Password reset (20261206192614)
 
 * "Forgot your password?" on the sign-in page opens `/reset-password`. `/api/password-reset`
   creates a Supabase recovery token (`auth.admin.generateLink`) and e-mails the link through the
