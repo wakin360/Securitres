@@ -25,7 +25,7 @@ The corresponding SQL files are included under `supabase/migrations/`. The last 
 
 The Supabase migration history did not list `20261204000000_simplify_academic_workflows.sql` when checked. Treat that migration as pending until the live schema is checked. It changes course offering and letter-recipient behavior, so do not apply it to production without reviewing its preflight and existing course/letter data. The history also did not list the two `20261115...` registration migrations; verify whether their schema changes exist before applying them. Migration history and actual schema can differ when earlier SQL was applied outside tracked migrations.
 
-No production deployment was initiated as part of preparing this handoff. Confirm which source commit the live Vercel deployment serves before treating it as current. Applying app code changes that depend on pending database migrations without matching schema can cause registration or course workflows to fail.
+Pushing the handoff branch automatically created a ready Vercel preview for commit `aa35506`; it is not production. The latest production deployment shown by Vercel still points to the previous commit `7595d46` (checked 2026-12-06). No production deployment was initiated as part of this handoff. Applying app code changes that depend on pending database migrations without matching schema can cause registration or course workflows to fail.
 
 ## Local work and validation
 
