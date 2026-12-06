@@ -47,6 +47,7 @@ import {
 import { ProfessorIdentityCell } from './components/ProfessorIdentityCell.js';
 import { RegistrationWorkspace } from './components/RegistrationWorkspace.jsx';
 import { PasswordInput } from './components/PasswordInput.jsx';
+import { EvidenceItem } from './components/EvidenceItem.jsx';
 
 const STORAGE_KEYS = {
   letters: 'ua-excuse-letters-v1',
@@ -463,8 +464,6 @@ export default function App() {
   const [studentEvidenceFileError, setStudentEvidenceFileError] = useState('');
   const [studentEvidenceUploading, setStudentEvidenceUploading] = useState(false);
   const [studentEvidenceSuccess, setStudentEvidenceSuccess] = useState('');
-  const [studentEvidenceLinks, setStudentEvidenceLinks] = useState({});
-  const [studentEvidenceLinkLoading, setStudentEvidenceLinkLoading] = useState('');
   const [deanLetters, setDeanLetters] = useState([]);
   const [deanLettersStatus, setDeanLettersStatus] = useState('idle');
   const [deanLettersError, setDeanLettersError] = useState('');
@@ -472,8 +471,6 @@ export default function App() {
   const [deanDetail, setDeanDetail] = useState(null);
   const [deanDetailStatus, setDeanDetailStatus] = useState('idle');
   const [deanDetailError, setDeanDetailError] = useState('');
-  const [deanEvidenceLinks, setDeanEvidenceLinks] = useState({});
-  const [deanEvidenceLinkLoading, setDeanEvidenceLinkLoading] = useState('');
   const [deanDecisionBusy, setDeanDecisionBusy] = useState(false);
   const [deanDecisionError, setDeanDecisionError] = useState('');
   const [deanDecisionSuccess, setDeanDecisionSuccess] = useState('');
@@ -507,9 +504,6 @@ export default function App() {
   const [professorEvidence, setProfessorEvidence] = useState([]);
   const [professorEvidenceStatus, setProfessorEvidenceStatus] = useState('idle');
   const [professorEvidenceError, setProfessorEvidenceError] = useState('');
-  const [professorEvidenceLinks, setProfessorEvidenceLinks] = useState({});
-  const [professorEvidenceLinkLoading, setProfessorEvidenceLinkLoading] = useState('');
-  const [professorEvidenceLinkError, setProfessorEvidenceLinkError] = useState('');
   const [authStatus, setAuthStatus] = useState('checking-session');
   const [authError, setAuthError] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
@@ -530,13 +524,11 @@ export default function App() {
   const studentDetailRequestId = useRef(0);
   const studentEvidenceRequestId = useRef(0);
   const deanDetailRequestId = useRef(0);
-  const deanEvidenceRequestId = useRef(0);
   const professorDetailRequestId = useRef(0);
   const professorIdentityRequestId = useRef(0);
   const professorTableIdentityRequestIds = useRef({});
   const professorTableIdentityAccountId = useRef(null);
   const professorEvidenceRequestId = useRef(0);
-  const professorEvidenceLinkRequestId = useRef(0);
   const handledDeepLinkId = useRef('');
   const displayName = profile?.full_name || authUser?.email || 'University user';
   const displayInitials = initials(displayName);
@@ -733,7 +725,6 @@ export default function App() {
       setProfessorDetailStatus('idle');
       setProfessorEvidence([]);
       setProfessorEvidenceStatus('idle');
-      setProfessorEvidenceLinks({});
       return () => { active = false; };
     }
 
@@ -858,7 +849,6 @@ export default function App() {
       setStudentEvidenceFile(null);
       setStudentEvidenceFileError('');
       setStudentEvidenceSuccess('');
-      setStudentEvidenceLinks({});
       return () => { active = false; };
     }
 
@@ -868,7 +858,6 @@ export default function App() {
     setStudentEvidenceFile(null);
     setStudentEvidenceFileError('');
     setStudentEvidenceSuccess('');
-    setStudentEvidenceLinks({});
 
     getStudentEvidence(studentDetail.id)
       .then((records) => {
@@ -990,12 +979,9 @@ export default function App() {
     setDecisionComment('');
     if (profileRole === 'dean') {
       const requestId = ++deanDetailRequestId.current;
-      deanEvidenceRequestId.current += 1;
       setDeanDetail(null);
       setDeanDetailError('');
       setDeanDetailStatus('loading');
-      setDeanEvidenceLinks({});
-      setDeanEvidenceLinkLoading('');
       setDeanDecisionError('');
       setDeanDecisionSuccess('');
       try {
@@ -1045,7 +1031,6 @@ export default function App() {
       const requestId = ++professorDetailRequestId.current;
       const identityRequestId = ++professorIdentityRequestId.current;
       const evidenceRequestId = ++professorEvidenceRequestId.current;
-      professorEvidenceLinkRequestId.current += 1;
       setProfessorDetail(null);
       setProfessorDetailError('');
       setProfessorDetailStatus('loading');
@@ -1055,9 +1040,6 @@ export default function App() {
       setProfessorEvidence([]);
       setProfessorEvidenceError('');
       setProfessorEvidenceStatus('idle');
-      setProfessorEvidenceLinks({});
-      setProfessorEvidenceLinkLoading('');
-      setProfessorEvidenceLinkError('');
       setProfessorDecisionError('');
       setProfessorDecisionSuccess('');
       try {
@@ -1108,11 +1090,9 @@ export default function App() {
     studentDetailRequestId.current += 1;
     studentEvidenceRequestId.current += 1;
     deanDetailRequestId.current += 1;
-    deanEvidenceRequestId.current += 1;
     professorDetailRequestId.current += 1;
     professorIdentityRequestId.current += 1;
     professorEvidenceRequestId.current += 1;
-    professorEvidenceLinkRequestId.current += 1;
     setCurrentLetterId(null);
     setStudentDetail(null);
     setStudentDetailError('');
@@ -1123,12 +1103,9 @@ export default function App() {
     setStudentEvidenceFile(null);
     setStudentEvidenceFileError('');
     setStudentEvidenceSuccess('');
-    setStudentEvidenceLinks({});
     setDeanDetail(null);
     setDeanDetailStatus('idle');
     setDeanDetailError('');
-    setDeanEvidenceLinks({});
-    setDeanEvidenceLinkLoading('');
     setDeanDecisionBusy(false);
     setDeanDecisionError('');
     setDeanDecisionSuccess('');
@@ -1141,9 +1118,6 @@ export default function App() {
     setProfessorEvidence([]);
     setProfessorEvidenceStatus('idle');
     setProfessorEvidenceError('');
-    setProfessorEvidenceLinks({});
-    setProfessorEvidenceLinkLoading('');
-    setProfessorEvidenceLinkError('');
   }
 
   async function loadProfessorStudentIdentity(letterId, requestId) {
@@ -1257,38 +1231,6 @@ export default function App() {
     if (!professorDetail?.id || professorEvidenceStatus === 'loading') return;
     const requestId = ++professorEvidenceRequestId.current;
     void loadProfessorEvidence(professorDetail.id, requestId);
-  }
-
-  async function prepareProfessorEvidenceLink(evidenceId) {
-    const requestId = ++professorEvidenceLinkRequestId.current;
-    setProfessorEvidenceLinkLoading(evidenceId);
-    setProfessorEvidenceLinkError('');
-    try {
-      const signedUrl = await getProfessorEvidenceSignedUrl(evidenceId);
-      if (requestId !== professorEvidenceLinkRequestId.current) return;
-      setProfessorEvidenceLinks((current) => ({ ...current, [evidenceId]: signedUrl }));
-    } catch (error) {
-      if (requestId !== professorEvidenceLinkRequestId.current) return;
-      setProfessorEvidenceLinkError(professorDataFailureMessage(error));
-    } finally {
-      if (requestId === professorEvidenceLinkRequestId.current) setProfessorEvidenceLinkLoading('');
-    }
-  }
-
-  async function prepareDeanEvidenceLink(evidenceId) {
-    const requestId = deanEvidenceRequestId.current;
-    setDeanEvidenceLinkLoading(evidenceId);
-    setDeanDetailError('');
-    try {
-      const signedUrl = await getDeanEvidenceSignedUrl(evidenceId);
-      if (requestId !== deanEvidenceRequestId.current) return;
-      setDeanEvidenceLinks((current) => ({ ...current, [evidenceId]: signedUrl }));
-    } catch (error) {
-      if (requestId !== deanEvidenceRequestId.current) return;
-      setDeanDetailError(reviewDataFailureMessage(error));
-    } finally {
-      if (requestId === deanEvidenceRequestId.current) setDeanEvidenceLinkLoading('');
-    }
   }
 
   async function decideDeanLetter(decision) {
@@ -1554,22 +1496,6 @@ export default function App() {
       setStudentEvidenceFileError(studentDataFailureMessage(error));
     } finally {
       if (requestId === studentEvidenceRequestId.current) setStudentEvidenceUploading(false);
-    }
-  }
-
-  async function prepareStudentEvidenceLink(evidenceId) {
-    const requestId = studentEvidenceRequestId.current;
-    setStudentEvidenceLinkLoading(evidenceId);
-    setStudentEvidenceError('');
-    try {
-      const signedUrl = await getStudentEvidenceSignedUrl(evidenceId);
-      if (requestId !== studentEvidenceRequestId.current) return;
-      setStudentEvidenceLinks((current) => ({ ...current, [evidenceId]: signedUrl }));
-    } catch (error) {
-      if (requestId !== studentEvidenceRequestId.current) return;
-      setStudentEvidenceError(studentDataFailureMessage(error));
-    } finally {
-      if (requestId === studentEvidenceRequestId.current) setStudentEvidenceLinkLoading('');
     }
   }
 
@@ -2042,12 +1968,7 @@ export default function App() {
                   {studentEvidenceStatus === 'error' && <p className="student-data-error" role="alert">{studentEvidenceError}</p>}
                   {studentEvidenceStatus === 'ready' && studentEvidence.length === 0 && <p className="field-hint">No evidence has been uploaded for this letter.</p>}
                   {studentEvidence.length > 0 && <ul className="student-evidence-list">{studentEvidence.map((item) => (
-                    <li key={item.id}>
-                      <div><strong>{item.original_filename}</strong><small>{item.mime_type} · {(item.size_bytes / 1024 / 1024).toFixed(2)} MB · Uploaded {formatDateTime(item.uploaded_at)}</small></div>
-                      {studentEvidenceLinks[item.id]
-                        ? <div className="student-evidence-actions"><a className="secondary evidence-open" href={studentEvidenceLinks[item.id]} target="_blank" rel="noopener noreferrer">Open private file</a><button className="review-link" type="button" onClick={() => prepareStudentEvidenceLink(item.id)}>Get new link</button></div>
-                        : <button className="secondary" type="button" disabled={studentEvidenceLinkLoading === item.id} onClick={() => prepareStudentEvidenceLink(item.id)}>{studentEvidenceLinkLoading === item.id ? 'Preparing…' : 'Get secure link'}</button>}
-                    </li>
+                    <EvidenceItem key={item.id} item={item} getSignedUrl={getStudentEvidenceSignedUrl} describeError={studentDataFailureMessage} uploadedLabel={formatDateTime(item.uploaded_at)} />
                   ))}</ul>}
                   {studentEvidenceStatus === 'ready' && studentDetail.status === 'pending' && <form className="student-evidence-upload" onSubmit={submitStudentEvidence}>
                     <label htmlFor="student-evidence-file">Add a file (PDF, JPG, or PNG; up to 8 MB)</label>
@@ -2085,12 +2006,7 @@ export default function App() {
                   <div className="student-evidence-heading"><h3>Evidence</h3></div>
                   {deanDetail.evidence.length === 0 && <p className="field-hint">No evidence has been uploaded for this letter.</p>}
                   {deanDetail.evidence.length > 0 && <ul className="student-evidence-list">{deanDetail.evidence.map((item) => (
-                    <li key={item.id}>
-                      <div><strong>{item.original_filename}</strong><small>{item.mime_type} · {(item.size_bytes / 1024 / 1024).toFixed(2)} MB · Uploaded {formatDateTime(item.uploaded_at)}</small></div>
-                      {deanEvidenceLinks[item.id]
-                        ? <div className="student-evidence-actions"><a className="secondary evidence-open" href={deanEvidenceLinks[item.id]} target="_blank" rel="noopener noreferrer">Open private file</a><button className="review-link" type="button" onClick={() => prepareDeanEvidenceLink(item.id)}>Get new link</button></div>
-                        : <button className="secondary" type="button" disabled={deanEvidenceLinkLoading === item.id} onClick={() => prepareDeanEvidenceLink(item.id)}>{deanEvidenceLinkLoading === item.id ? 'Preparing…' : 'Get secure link'}</button>}
-                    </li>
+                    <EvidenceItem key={item.id} item={item} getSignedUrl={getDeanEvidenceSignedUrl} describeError={reviewDataFailureMessage} uploadedLabel={formatDateTime(item.uploaded_at)} />
                   ))}</ul>}
                 </section>}
                 {deanDetail && <section className="status-history"><h3>Status history</h3>{deanDetail.statusEvents.length
@@ -2148,14 +2064,8 @@ export default function App() {
                     {professorEvidenceStatus === 'error' && <><p className="student-data-error" role="alert">Evidence could not be loaded: {professorEvidenceError}</p><button className="secondary" type="button" onClick={refreshProfessorEvidence}>Retry evidence access</button></>}
                     {professorEvidenceStatus === 'ready' && professorEvidence.length === 0 && <p className="field-hint">No evidence has been uploaded for this letter.</p>}
                     {professorEvidenceStatus === 'ready' && professorEvidence.length > 0 && <ul className="student-evidence-list">{professorEvidence.map((item) => (
-                      <li key={item.id}>
-                        <div><strong>{item.original_filename}</strong><small>{item.mime_type} · {(item.size_bytes / 1024 / 1024).toFixed(2)} MB · Uploaded {formatDateTime(item.uploaded_at)}</small></div>
-                        {professorEvidenceLinks[item.id]
-                          ? <div className="student-evidence-actions"><a className="secondary evidence-open" href={professorEvidenceLinks[item.id]} target="_blank" rel="noopener noreferrer">Open private file</a><button className="review-link" type="button" onClick={() => prepareProfessorEvidenceLink(item.id)}>Get new link</button></div>
-                          : <button className="secondary" type="button" disabled={professorEvidenceLinkLoading === item.id} onClick={() => prepareProfessorEvidenceLink(item.id)}>{professorEvidenceLinkLoading === item.id ? 'Preparing…' : 'Get secure link'}</button>}
-                      </li>
+                      <EvidenceItem key={item.id} item={item} getSignedUrl={getProfessorEvidenceSignedUrl} describeError={professorDataFailureMessage} uploadedLabel={formatDateTime(item.uploaded_at)} />
                     ))}</ul>}
-                    {professorEvidenceLinkError && <p className="student-data-error" role="alert">Could not prepare a secure evidence link: {professorEvidenceLinkError}</p>}
                   </section>
                 </>}
               </div>
