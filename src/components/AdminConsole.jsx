@@ -80,10 +80,13 @@ export function AdminConsole() {
     }
   }, []);
 
+  // Keyed on the account, not the session object: returning to the tab refreshes the token and
+  // hands over a new session object for the same account, which must not reload the page data.
+  const sessionUserId = session?.user?.id || null;
   useEffect(() => {
-    if (session) load();
+    if (sessionUserId) load();
     else setData(null);
-  }, [session, load]);
+  }, [sessionUserId, load]);
 
   const programsById = useMemo(
     () => new Map((data?.programs || []).map((program) => [program.id, program])),

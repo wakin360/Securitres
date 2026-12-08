@@ -526,6 +526,8 @@ export default function App() {
   const [historyFilter, setHistoryFilter] = useState('all');
   const toastTimer = useRef(null);
   const authResolutionId = useRef(0);
+  // The account whose profile and workspace are currently loaded (null while none is).
+  const resolvedAuthUserId = useRef(null);
   const studentDetailRequestId = useRef(0);
   const studentEvidenceRequestId = useRef(0);
   const deanDetailRequestId = useRef(0);
@@ -563,6 +565,7 @@ export default function App() {
     const resolveSession = async (session) => {
       const requestId = ++authResolutionId.current;
       const user = session?.user ?? null;
+      resolvedAuthUserId.current = null;
       setAuthError('');
       setAuthUser(user);
       setProfile(null);
@@ -589,6 +592,7 @@ export default function App() {
         setProfile(userProfile);
         setProfileRole(userProfile.role);
         setAuthStatus('ready');
+        resolvedAuthUserId.current = user.id;
       } catch (error) {
         if (!active || requestId !== authResolutionId.current) return;
         setAuthError(authFailureMessage(error, false, true));
@@ -599,6 +603,11 @@ export default function App() {
     const initialRequestId = ++authResolutionId.current;
     const { data: { subscription } } = client.auth.onAuthStateChange((event, session) => {
       if (event === 'INITIAL_SESSION' || !active) return;
+      // Returning to the tab makes Supabase re-check the session and refresh its token
+      // (SIGNED_IN / TOKEN_REFRESHED for the same account). Nothing changed for the app, so
+      // keep the loaded workspace (open letter, typed form) instead of reloading everything.
+      // API calls read the current token from the client on every request.
+      if (event !== 'SIGNED_OUT' && session?.user?.id && session.user.id === resolvedAuthUserId.current) return;
       window.setTimeout(() => {
         if (active) void resolveSession(session);
       }, 0);
@@ -930,6 +939,7 @@ export default function App() {
       }
       if (session?.user) {
         const requestId = ++authResolutionId.current;
+        resolvedAuthUserId.current = null;
         setAuthUser(session.user);
         setProfile(null);
         setProfileRole(null);
@@ -946,6 +956,7 @@ export default function App() {
             setProfileRole(userProfile.role);
             setAuthStatus('ready');
             setScreen('dashboard');
+            resolvedAuthUserId.current = session.user.id;
           }
         } catch (error) {
           if (requestId !== authResolutionId.current) return;
