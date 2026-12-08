@@ -178,7 +178,7 @@ see a Registration tab, and the six Dean course/program functions are revoked fr
   out everywhere.
 
 
-## Multi-course submissions (20261208060000)
+## Multi-course submissions (20261208054650)
 
 ### What it changes (DATA-CHANGING migration, schema only)
 

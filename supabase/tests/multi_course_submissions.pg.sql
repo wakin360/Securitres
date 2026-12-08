@@ -1,4 +1,4 @@
--- Multi-course submissions (20261208060000), executed on a REAL PostgreSQL server.
+-- Multi-course submissions (20261208054650), executed on a REAL PostgreSQL server.
 -- Runs after account_invitations.pg.sql in the same disposable database and reuses its
 -- fixtures and the harness.* helpers. Synthetic data only. NEVER run against real data.
 \set ON_ERROR_STOP on
