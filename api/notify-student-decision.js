@@ -60,19 +60,30 @@ async function sendDecisionEmail(transporter, details, appOrigin) {
   const studentName = details.student_name?.trim() || 'Student';
   const submittedDate = formatDate(details.submitted_at);
   const reviewedDate = formatDate(details.decided_at);
+  // Each course carries the name of its Professor, so the Student knows who decided it.
+  const courses = Array.isArray(details.courses) ? details.courses.filter((course) => course?.code) : [];
+  const professorName = courses[0]?.professor || '';
   const reviewerLabel = details.reviewer_role === 'professor' ? 'Professor' : 'Dean';
+  const reviewedBy = details.reviewer_role === 'professor' && professorName ? `${professorName} (Professor)` : reviewerLabel;
+  const remarksLabel = details.reviewer_role === 'professor' && professorName ? `Remarks from ${professorName}` : `${reviewerLabel}'s remarks`;
   const remarks = details.reviewer_comment?.trim() || 'No additional remarks were provided.';
   const safeName = escapeHtml(studentName);
   const safeLetterId = escapeHtml(details.letter_id);
   const safeUrl = escapeHtml(letterUrl.toString());
   const safeRemarks = escapeHtml(remarks).replace(/\r?\n/g, '<br>');
+  // A Dean decision on a multi-course submission covers every course in one email.
+  const courseLines = courses.length > 1
+    ? [['Courses', courses.map((course) => course.professor ? `${course.code} (${course.professor})` : course.code).join(', ')]]
+    : courses.length === 1
+      ? [['Course', courses[0].code], ...(professorName && details.reviewer_role !== 'professor' ? [['Professor', professorName]] : [])]
+      : [];
   const introduction = isApproved
     ? 'Good news! Your excuse letter has been approved.'
     : 'Your excuse letter has been reviewed. Unfortunately, your submission has been rejected.';
-  const plainRemarks = isApproved ? [] : ['', `${reviewerLabel}'s remarks:`, remarks];
+  const plainRemarks = isApproved ? [] : ['', `${remarksLabel}:`, remarks];
   const htmlRemarks = isApproved
     ? ''
-    : `<p style="font-size:14px;line-height:1.6"><strong>${reviewerLabel}'s remarks:</strong><br>${safeRemarks}</p>`;
+    : `<p style="font-size:14px;line-height:1.6"><strong>${escapeHtml(remarksLabel)}:</strong><br>${safeRemarks}</p>`;
 
   await transporter.sendMail({
     from: `Securitres Notification System <${process.env.GMAIL_USER}>`,
@@ -85,8 +96,10 @@ async function sendDecisionEmail(transporter, details, appOrigin) {
       '',
       'Here are the details of your submission:',
       `Excuse Letter ID: ${details.letter_id}`,
+      ...courseLines.map(([label, value]) => `${label}: ${value}`),
       `Date Submitted: ${submittedDate}`,
       `Status: ${statusLabel}`,
+      `Reviewed By: ${reviewedBy}`,
       `Date Reviewed: ${reviewedDate}`,
       ...plainRemarks,
       '',
@@ -108,8 +121,10 @@ async function sendDecisionEmail(transporter, details, appOrigin) {
             <p style="font-size:15px;line-height:1.6">${introduction}</p>
             <div style="margin:24px 0;padding:18px;background:#e4ebf7;border-radius:8px;font-size:14px;line-height:1.8">
               <strong>Excuse Letter ID:</strong> ${safeLetterId}<br>
+              ${courseLines.map(([label, value]) => `<strong>${label}:</strong> ${escapeHtml(value)}<br>`).join('')}
               <strong>Date Submitted:</strong> ${escapeHtml(submittedDate)}<br>
               <strong>Status:</strong> ${statusLabel}<br>
+              <strong>Reviewed By:</strong> ${escapeHtml(reviewedBy)}<br>
               <strong>Date Reviewed:</strong> ${escapeHtml(reviewedDate)}
             </div>
             ${htmlRemarks}
@@ -122,6 +137,22 @@ async function sendDecisionEmail(transporter, details, appOrigin) {
       </html>
     `,
   });
+}
+
+// The Professor's name is stored encrypted. If it cannot be read, the email still goes out
+// without it rather than failing the whole notification.
+function professorNameOf(letter) {
+  const professor = letter?.recipient_professor;
+  if (!professor) return '';
+  try {
+    return decryptText(professor.full_name_envelope, professor.full_name, 'profiles', professor.id, 'full_name')?.trim() || '';
+  } catch {
+    return '';
+  }
+}
+
+function courseWithProfessor(letter) {
+  return { code: letter?.course?.course_code || '', professor: professorNameOf(letter) };
 }
 
 async function finishClaim(supabase, letterId, decision, claimToken, status, errorCode) {
@@ -216,10 +247,19 @@ export default async function handler(req, res) {
   }
 
   let emailDetails;
+  const siblingClaims = [];
+  // Records the outcome for this letter and for every other course letter claimed with it.
+  const finishAll = async (status, errorCode) => {
+    const results = await Promise.all([
+      finishClaim(supabase, letterId, claim.decision, claim.claim_token, status, errorCode),
+      ...siblingClaims.map((sibling) => finishClaim(supabase, sibling.letterId, claim.decision, sibling.claimToken, status, errorCode)),
+    ]);
+    return results.every(Boolean);
+  };
   try {
     const { data: letter, error: letterError } = await supabase
       .from('excuse_letters')
-      .select('id, student_id, dean_comment, dean_comment_envelope, professor_comment_envelope')
+      .select('id, student_id, submission_id, dean_comment, dean_comment_envelope, professor_comment_envelope, course:course_offerings!excuse_letters_course_id_fkey (course_code), recipient_professor:profiles!excuse_letters_recipient_professor_id_fkey (id, full_name, full_name_envelope)')
       .eq('id', letterId)
       .maybeSingle();
     if (letterError) throw letterError;
@@ -233,8 +273,33 @@ export default async function handler(req, res) {
     if (studentError) throw studentError;
     if (!student) throw new Error('PROFILE_UNAVAILABLE');
 
+    // A Dean decision on a multi-course submission decided every course letter at once: claim
+    // the other letters' emails too, so the Student gets one email listing all the courses.
+    const courses = [courseWithProfessor(letter)];
+    if (claim.reviewer_role === 'dean' && letter.submission_id) {
+      const { data: siblings, error: siblingsError } = await supabase
+        .from('excuse_letters')
+        .select('id, status, professor_decided_by, course:course_offerings!excuse_letters_course_id_fkey (course_code), recipient_professor:profiles!excuse_letters_recipient_professor_id_fkey (id, full_name, full_name_envelope)')
+        .eq('submission_id', letter.submission_id)
+        .neq('id', letterId);
+      if (siblingsError) throw siblingsError;
+      for (const sibling of siblings || []) {
+        if (sibling.status !== claim.decision || sibling.professor_decided_by) continue;
+        courses.push(courseWithProfessor(sibling));
+        const { data: siblingClaim, error: siblingClaimError } = await supabase.rpc('claim_student_decision_notification', {
+          p_letter_id: sibling.id,
+          p_actor_id: user.id,
+        });
+        if (siblingClaimError) throw siblingClaimError;
+        if (siblingClaim?.[0]?.outcome === 'claimed') {
+          siblingClaims.push({ letterId: sibling.id, claimToken: siblingClaim[0].claim_token });
+        }
+      }
+    }
+
     emailDetails = {
       ...claim,
+      courses,
       student_name: decryptText(
         student.full_name_envelope,
         student.full_name,
@@ -262,7 +327,7 @@ export default async function handler(req, res) {
   } catch (error) {
     const errorCode = safeErrorCode(error);
     console.error('Could not decrypt student decision email details.', { code: errorCode });
-    await finishClaim(supabase, letterId, claim.decision, claim.claim_token, 'failed', errorCode);
+    await finishAll('failed', errorCode);
     return respond(res, 503, { error: 'The decision email could not be prepared from stored encrypted data.' });
   }
 
@@ -282,7 +347,7 @@ export default async function handler(req, res) {
   }
 
   if (configurationError) {
-    await finishClaim(supabase, letterId, claim.decision, claim.claim_token, 'failed', configurationError);
+    await finishAll('failed', configurationError);
     console.error('Student decision email delivery is missing valid server configuration.', { code: configurationError });
     return respond(res, 503, { error: 'Student email delivery is not configured.' });
   }
@@ -294,13 +359,13 @@ export default async function handler(req, res) {
   } catch (error) {
     const errorCode = safeErrorCode(error);
     console.error('Student decision email delivery failed.', { code: errorCode });
-    await finishClaim(supabase, letterId, claim.decision, claim.claim_token, 'failed', errorCode);
+    await finishAll('failed', errorCode);
     return respond(res, 502, { error: 'The decision was saved, but the student email could not be delivered. You can retry it.' });
   } finally {
     transporter?.close();
   }
 
-  if (!await finishClaim(supabase, letterId, claim.decision, claim.claim_token, 'sent', null)) {
+  if (!await finishAll('sent', null)) {
     return respond(res, 502, { error: 'The email was accepted, but its delivery status could not be recorded. Wait before retrying.' });
   }
 
