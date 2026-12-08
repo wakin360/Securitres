@@ -497,3 +497,6 @@ tbody tr:hover { background: #fbfcfa; }
   .table-wrap td > .status { justify-self: start; }
   .invitation-list li strong { flex-basis: 100%; }
 }
+.extra-course-row { display: grid; gap: 6px; padding: 10px 12px; border: 1px dashed #c9cfdb; border-radius: 8px; }
+.extra-course-row .secondary { justify-self: start; }
+.submission-note { margin: 10px 0; padding: 8px 12px; border-left: 3px solid #1f4f8f; background: #eef3fb; border-radius: 4px; }

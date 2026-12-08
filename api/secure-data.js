@@ -212,7 +212,7 @@ async function getStudentLetters(supabase, userId, letterId) {
     reason, reason_envelope,
     status, dean_comment, dean_comment_envelope,
     professor_comment_envelope, professor_decided_at,
-    submitted_at, decided_at, decided_by, created_at,
+    submitted_at, decided_at, decided_by, created_at, submission_id,
     course_offerings (id, course_code, course_name, section),
     recipient_professor:profiles!excuse_letters_recipient_professor_id_fkey (
       id, role, full_name, full_name_envelope
@@ -258,7 +258,7 @@ async function attachDeanRecipients(supabase, letters) {
   if (!letters.length) return letters;
   const { data: letterRows, error: letterError } = await supabase
     .from('excuse_letters')
-    .select('id, student_section, recipient_professor_id, professor_decided_at, professor_decided_by')
+    .select('id, student_section, recipient_professor_id, professor_decided_at, professor_decided_by, submission_id')
     .in('id', letters.map((letter) => letter.id));
   if (letterError) throw letterError;
   const letterById = new Map((letterRows || []).map((letter) => [letter.id, letter]));
@@ -282,6 +282,7 @@ async function attachDeanRecipients(supabase, letters) {
   return letters.map((letter) => {
     const recipient = letterById.get(letter.id);
     letter.student_section = recipient?.student_section || null;
+    letter.submission_id = recipient?.submission_id || null;
     // Tells the Dean whether the final decision (and student email) belongs to a Professor.
     letter.professor_decided_at = recipient?.professor_decided_at || null;
     letter.final_reviewer = recipient?.professor_decided_by ? 'professor' : 'dean';
@@ -684,6 +685,164 @@ export async function handleStudentLetter(body, supabase, user, profile) {
   return data?.[0] || data;
 }
 
+export const maximumSubmissionCourses = 8;
+
+// One submission, one ordinary letter per course (2 to 8 courses). The shared fields are
+// encrypted separately for every letter because each envelope is bound to its own row.
+export async function handleStudentSubmission(body, supabase, user, profile) {
+  requireRole(profile, 'student');
+  const {
+    courses,
+    studentSection,
+    absenceStart,
+    absenceEnd,
+    reason,
+    parentGuardianPhone,
+  } = body || {};
+  const validCourses = Array.isArray(courses)
+    && courses.length >= 2
+    && courses.length <= maximumSubmissionCourses
+    && courses.every((course) => typeof course?.courseId === 'string'
+      && uuidPattern.test(course.courseId)
+      && typeof course?.professorId === 'string'
+      && uuidPattern.test(course.professorId))
+    && new Set(courses.map((course) => course.courseId)).size === courses.length;
+  if (!validCourses) {
+    throw new ApiError(400, `Choose 2 to ${maximumSubmissionCourses} different courses, each with its Professor.`);
+  }
+  if (typeof studentSection !== 'string'
+      || !studentSection.trim()
+      || studentSection.trim().length > 40
+      || typeof absenceStart !== 'string'
+      || typeof absenceEnd !== 'string'
+      || !isIsoDate(absenceStart)
+      || !isIsoDate(absenceEnd)
+      || absenceEnd < absenceStart
+      || typeof reason !== 'string'
+      || !reason.trim()
+      || typeof parentGuardianPhone !== 'string'
+      || !parentGuardianPhone.trim()
+      || parentGuardianPhone.trim().length > 40) {
+    throw new ApiError(400, 'Complete your section, absence dates, reason, and parent/guardian phone fields.');
+  }
+
+  const submissionId = randomUUID();
+  const letters = courses.map(({ courseId, professorId }) => {
+    const letterId = randomUUID();
+    return {
+      letter_id: letterId,
+      course_id: courseId,
+      professor_id: professorId,
+      absence_start_envelope: encryptText(absenceStart, 'excuse_letters', letterId, 'absence_start'),
+      absence_end_envelope: encryptText(absenceEnd, 'excuse_letters', letterId, 'absence_end'),
+      reason_envelope: encryptText(reason, 'excuse_letters', letterId, 'reason'),
+      parent_guardian_phone_envelope: encryptText(
+        parentGuardianPhone.trim(),
+        'excuse_letter_contacts',
+        letterId,
+        'parent_guardian_phone',
+      ),
+    };
+  });
+  const { data, error } = await supabase.rpc('create_student_excuse_submission_encrypted', {
+    p_submission_id: submissionId,
+    p_student_id: user.id,
+    p_student_section: studentSection.trim(),
+    p_letters: letters,
+  });
+  if (error?.code === '42501') {
+    throw new ApiError(403, 'One of the selected courses is not an enrolled course of your program taught by the selected Professor. Nothing was submitted.');
+  }
+  if (error?.code === '22023') {
+    throw new ApiError(400, `Choose 2 to ${maximumSubmissionCourses} different courses, each with its Professor.`);
+  }
+  if (error) throw error;
+  const order = new Map(letters.map((letter, index) => [letter.letter_id, index]));
+  return {
+    submission_id: submissionId,
+    letters: (data || [])
+      .map((letter) => ({ ...letter, submission_id: submissionId }))
+      .sort((left, right) => order.get(left.id) - order.get(right.id)),
+  };
+}
+
+// Copies one uploaded evidence file of a submission to every other still-pending letter of the
+// same submission, so each Professor reaches it only through their own letter. Idempotent: the
+// copy's path is derived from the source evidence id, and existing copies are skipped.
+export async function handleShareSubmissionEvidence(body, supabase, user, profile) {
+  requireRole(profile, 'student');
+  const evidenceId = body?.evidenceId;
+  if (typeof evidenceId !== 'string' || !uuidPattern.test(evidenceId)) {
+    throw new ApiError(400, 'A valid evidence ID is required.');
+  }
+  const { data: evidence, error: evidenceError } = await supabase
+    .from('excuse_evidence')
+    .select('id, letter_id, storage_path, original_filename, original_filename_envelope, mime_type, size_bytes')
+    .eq('id', evidenceId)
+    .maybeSingle();
+  if (evidenceError) throw evidenceError;
+  if (!evidence) throw new ApiError(404, 'The evidence was not found or is not accessible.');
+  await getAuthorizedLetter(supabase, profile, evidence.letter_id, 'student');
+
+  const { data: source, error: sourceError } = await supabase
+    .from('excuse_letters')
+    .select('id, submission_id')
+    .eq('id', evidence.letter_id)
+    .eq('student_id', user.id)
+    .maybeSingle();
+  if (sourceError) throw sourceError;
+  if (!source?.submission_id) throw new ApiError(409, 'This letter is not part of a multi-course submission.');
+
+  const { data: siblings, error: siblingError } = await supabase
+    .from('excuse_letters')
+    .select('id, status')
+    .eq('submission_id', source.submission_id)
+    .eq('student_id', user.id)
+    .eq('status', 'pending')
+    .neq('id', source.id);
+  if (siblingError) throw siblingError;
+
+  const originalFilename = decryptText(
+    evidence.original_filename_envelope,
+    evidence.original_filename,
+    'excuse_evidence',
+    evidence.id,
+    'original_filename',
+  );
+  const extension = evidence.storage_path.split('.').pop();
+  let shared = 0;
+  for (const sibling of siblings || []) {
+    const targetPath = `${user.id}/${sibling.id}/${evidence.id}.${extension}`;
+    const { data: existing, error: existingError } = await supabase
+      .from('excuse_evidence')
+      .select('id')
+      .eq('letter_id', sibling.id)
+      .eq('storage_path', targetPath)
+      .maybeSingle();
+    if (existingError) throw existingError;
+    if (existing) continue;
+
+    const { error: copyError } = await supabase.storage
+      .from('excuse-evidence')
+      .copy(evidence.storage_path, targetPath);
+    if (copyError && !/exists/i.test(copyError.message || '')) throw copyError;
+
+    const copyId = randomUUID();
+    const { error: recordError } = await supabase.rpc('create_student_evidence_record_encrypted', {
+      p_evidence_id: copyId,
+      p_student_id: user.id,
+      p_letter_id: sibling.id,
+      p_storage_path: targetPath,
+      p_original_filename_envelope: encryptText(originalFilename, 'excuse_evidence', copyId, 'original_filename'),
+      p_mime_type: evidence.mime_type,
+      p_size_bytes: evidence.size_bytes,
+    });
+    if (recordError) throw recordError;
+    shared += 1;
+  }
+  return { shared };
+}
+
 export async function handleDeanDecision(body, supabase, user, profile) {
   requireRole(profile, 'dean');
   const letterId = body?.letterId;
@@ -694,6 +853,19 @@ export async function handleDeanDecision(body, supabase, user, profile) {
       || !['approved', 'disapproved'].includes(decision)) {
     throw new ApiError(400, 'A valid letter ID and decision are required.');
   }
+
+  // A letter that belongs to a multi-course submission is decided together with every other
+  // still-pending course of that submission (one Dean decision per submission).
+  const { data: grouping, error: groupingError } = await supabase
+    .from('excuse_letters')
+    .select('id, status, submission_id')
+    .eq('id', letterId)
+    .maybeSingle();
+  if (groupingError) throw groupingError;
+  if (grouping?.submission_id && grouping.status === 'pending') {
+    return decideDeanSubmission(supabase, user, letterId, grouping.submission_id, decision, comment);
+  }
+
   const eventId = randomUUID();
   const args = {
     p_dean_id: user.id,
@@ -717,6 +889,43 @@ export async function handleDeanDecision(body, supabase, user, profile) {
   }
   if (error) throw error;
   return data?.[0] || data;
+}
+
+async function decideDeanSubmission(supabase, user, letterId, submissionId, decision, comment) {
+  const { data: pending, error: pendingError } = await supabase
+    .from('excuse_letters')
+    .select('id')
+    .eq('submission_id', submissionId)
+    .eq('status', 'pending');
+  if (pendingError) throw pendingError;
+  const items = (pending || []).map(({ id }) => {
+    const eventId = randomUUID();
+    return {
+      letter_id: id,
+      event_id: eventId,
+      dean_comment_envelope: encryptText(comment || null, 'excuse_letters', id, 'dean_comment'),
+      event_comment_envelope: encryptText(comment || null, 'letter_status_events', eventId, 'comment'),
+    };
+  });
+  const { data, error } = await supabase.rpc('decide_excuse_submission_encrypted', {
+    p_dean_id: user.id,
+    p_submission_id: submissionId,
+    p_decision: decision,
+    p_items: items,
+  });
+  if (error?.code === '42501') {
+    throw new ApiError(404, 'The letter was not found or is not accessible.');
+  }
+  if (error?.code === 'P0001' && error.message === 'The recorded Professor for this letter is unavailable.') {
+    throw new ApiError(409, 'This submission cannot be approved because one of its recorded Professors is no longer a Professor account. Disapprove it or contact an administrator.');
+  }
+  if (error?.code === 'P0001') {
+    throw new ApiError(409, 'This submission changed or is no longer pending. Reload it and try again.');
+  }
+  if (error) throw error;
+  const letters = data || [];
+  const own = letters.find((letter) => letter.id === letterId) || letters[0] || {};
+  return { ...own, id: letterId, submission_id: submissionId, letters };
 }
 
 export async function handleProfessorDecision(body, supabase, user, profile) {
@@ -808,6 +1017,12 @@ export default async function handler(req, res) {
     }
     if (req.body?.action === 'professor-decide-letter') {
       return sendJson(res, 200, await handleProfessorDecision(req.body, supabase, user, profile));
+    }
+    if (req.body?.action === 'create-student-submission') {
+      return sendJson(res, 201, await handleStudentSubmission(req.body, supabase, user, profile));
+    }
+    if (req.body?.action === 'share-submission-evidence') {
+      return sendJson(res, 200, await handleShareSubmissionEvidence(req.body, supabase, user, profile));
     }
     if (req.body?.action === 'create-evidence-metadata') {
       return sendJson(res, 201, await handleEvidenceMetadata(req.body, supabase, user, profile));

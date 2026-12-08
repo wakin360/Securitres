@@ -5,6 +5,7 @@
 | File | What it is |
 | --- | --- |
 | `two_stage_approval.pg.sql` | 110 scenario checks executed on a **real PostgreSQL** server (RLS, Storage policies, triggers, RPCs, `SET ROLE` sessions). |
+| `multi_course_submissions.pg.sql` | 35 checks for multi-course submissions: atomic creation, grouping integrity, one Dean decision per submission, independent Professor decisions, shared evidence access (real PostgreSQL). |
 | `account_invitations.pg.sql` | 52 checks for invitations, registration completion, enrollment and submission program scoping, Dean routing (real PostgreSQL). |
 | `run-real-pg.sh` | Creates a disposable DB, replays the repository migrations, applies the two-stage migration, runs 10 negative preflight cases, then the scenarios. Local hosts only. |
 | `harness/supabase-shim.sql` | Minimal stand-in for `auth`, `storage`, roles and default grants. **Not Supabase.** |
@@ -175,3 +176,40 @@ see a Registration tab, and the six Dean course/program functions are revoked fr
 * The link carries the token in the URL fragment. The page removes it from the address bar,
   exchanges it with `verifyOtp` only when the new password is submitted, then signs the account
   out everywhere.
+
+
+## Multi-course submissions (20261208054650)
+
+### What it changes (DATA-CHANGING migration, schema only)
+
+* Creates the empty table `public.excuse_submissions` and adds the nullable column
+  `excuse_letters.submission_id`. Existing letters keep `submission_id = NULL` (single-course).
+* Adds `create_student_excuse_submission_encrypted` and `decide_excuse_submission_encrypted`
+  (service role only). Both call the existing single-letter RPCs for every course, so enrollment,
+  program, Professor and Dean-authorization checks are exactly the same.
+* No existing row, function or policy is modified or deleted.
+
+### How it behaves
+
+* A Student may pick 2–8 courses in one form. One ordinary letter per course is created in one
+  transaction (all or nothing). Each letter keeps its own course and recorded Professor.
+* Evidence is uploaded once; the server copies it to each other letter of the submission, so each
+  Professor reaches it only through their own letter.
+* The Dean decides the submission once: the decision is written to every still-pending course,
+  each with its own audit event. A rejection notifies the Student once per course.
+* After Dean approval every Professor decides only their own course; a Professor who disapproves
+  loses access to that course's letter only.
+
+### Apply (only with approval) and verify
+
+Apply after `20261206200441`. Read-only check afterwards, expected `true, 0, true, false`:
+
+```sql
+select to_regclass('public.excuse_submissions') is not null as table_exists,
+       (select count(*) from public.excuse_letters where submission_id is not null) as grouped_letters,
+       has_function_privilege('service_role', 'public.create_student_excuse_submission_encrypted(uuid,uuid,text,jsonb)', 'execute') as service_can_create,
+       has_function_privilege('authenticated', 'public.decide_excuse_submission_encrypted(uuid,uuid,text,jsonb)', 'execute') as clients_can_decide;
+```
+
+Deploy the matching API/front-end in the same release. The old front-end keeps working against
+the new schema (it only ever sends single letters).

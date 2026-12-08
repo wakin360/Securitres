@@ -145,3 +145,91 @@ export async function getStudentLetterDetails({ studentId, letterId }) {
     throw requestError;
   }
 }
+
+export const maximumSubmissionCourses = 8;
+
+// Several courses at once: the server creates one ordinary letter per course in a single
+// transaction (all or nothing). Evidence is uploaded once, to the first letter, and the server
+// copies it to the other letters of the submission.
+export async function createStudentSubmissionWithEvidence({
+  programId,
+  selections,
+  studentSection,
+  absenceStart,
+  absenceEnd,
+  reason,
+  parentGuardianPhone,
+  enrolledCourses,
+  evidenceFiles = [],
+  onEvidenceProgress,
+}) {
+  requireAssignedProgram(programId);
+  if (!Array.isArray(selections) || selections.length < 2 || selections.length > maximumSubmissionCourses) {
+    throw new Error(`Choose 2 to ${maximumSubmissionCourses} courses.`);
+  }
+  if (new Set(selections.map((selection) => selection.courseId)).size !== selections.length) {
+    throw new Error('Each course can only be chosen once.');
+  }
+  const selectedCourses = selections.map(({ courseId, professorId }) => {
+    const course = enrolledCourses.find((item) => item.id === courseId);
+    if (!course || !professorId || course.professor_id !== professorId) {
+      throw new Error('Choose, for every course, a Professor who teaches it.');
+    }
+    return course;
+  });
+  for (const file of evidenceFiles) {
+    const validationError = validateEvidenceFile(file);
+    if (validationError) throw new Error(`${file?.name || 'Selected file'}: ${validationError}`);
+  }
+  const normalizedStudentSection = String(studentSection || '').trim();
+  if (!normalizedStudentSection || normalizedStudentSection.length > 40) {
+    throw new Error('Enter your section using 1 to 40 characters.');
+  }
+  const normalizedParentGuardianPhone = String(parentGuardianPhone || '').trim();
+  if (!normalizedParentGuardianPhone || normalizedParentGuardianPhone.length > 40) {
+    throw new Error('Enter a parent or guardian phone number of 40 characters or fewer.');
+  }
+
+  const result = await postSecureData('create-student-submission', {
+    courses: selections.map(({ courseId, professorId }) => ({ courseId, professorId })),
+    studentSection: normalizedStudentSection,
+    absenceStart,
+    absenceEnd,
+    reason,
+    parentGuardianPhone: normalizedParentGuardianPhone,
+  });
+  const letters = (result?.letters || []).map((letter) => {
+    const course = selectedCourses.find((item) => item.id === letter.course_id) || null;
+    return {
+      ...letter,
+      submission_id: result.submission_id,
+      absence_start: absenceStart,
+      absence_end: absenceEnd,
+      reason,
+      course_offerings: course,
+      recipient_professor_name: course?.professor_name || null,
+      student_section: normalizedStudentSection,
+    };
+  });
+  if (!letters.length) throw new Error('The submission returned no letters. Reload your letters.');
+
+  let uploadedEvidenceCount = 0;
+  for (const [index, file] of evidenceFiles.entries()) {
+    onEvidenceProgress?.(index + 1, evidenceFiles.length);
+    try {
+      const evidence = await uploadStudentEvidence({ letterId: letters[0].id, file });
+      await postSecureData('share-submission-evidence', { evidenceId: evidence.id });
+      uploadedEvidenceCount += 1;
+    } catch (error) {
+      const submissionError = new StudentLetterSubmissionError({
+        letter: letters[0],
+        uploadedEvidenceCount,
+        totalEvidenceCount: evidenceFiles.length,
+        cause: error,
+      });
+      submissionError.letters = letters;
+      throw submissionError;
+    }
+  }
+  return { submission_id: result.submission_id, letters };
+}
