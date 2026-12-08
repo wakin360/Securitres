@@ -31,7 +31,9 @@ apply() { $P -d "$DB" -f "$1" >"$TMP/out" 2>&1 || { echo "FAILED: $2"; head -8 "
 
 for f in $(ls "$ROOT"/supabase/migrations/*.sql | sort); do
   b="$(basename "$f")"
-  case "$b" in 20261205150857*|20261206060432*|20261206162521*|20261206162637*) continue ;; esac   # registration-only; later ones are applied below/skipped
+  case "$b" in 20261205150857*|20261206060432*) continue ;; esac   # registration-only; not needed for letters
+  # Everything from the two-stage migration on is applied after the negative preflight cases.
+  [[ "$b" > "20261206162520" ]] && continue
 
   # Workaround 1: reconciliation migrations only exist to repair production's historic drift;
   # on a fresh replay the repository chain already reaches their end state and they abort.
@@ -108,11 +110,18 @@ expect_abort "20261208 before 20261207 (prerequisite missing)" "SELECT 1" "apply
 MIG="$ROOT/supabase/migrations/20261206162521_two_stage_excuse_letter_approval.sql"
 [ "$NEG_FAIL" = "0" ] || { echo "negative preflight cases FAILED"; exit 1; }
 
-apply "$ROOT/supabase/migrations/20261206162521_two_stage_excuse_letter_approval.sql" "20261207000000_two_stage_excuse_letter_approval.sql"
-apply "$ROOT/supabase/migrations/20261206162637_account_invitations_and_program_scoping.sql" "20261208000000_account_invitations_and_program_scoping.sql"
+# Apply the two-stage migration and every later one, in name (= production) order.
+for f in $(ls "$ROOT"/supabase/migrations/*.sql | sort); do
+  b="$(basename "$f")"
+  [[ "$b" > "20261206162520" ]] || continue
+  apply "$f" "$b"
+done
 echo "---- scenarios (real PostgreSQL) ----"
 $P -d "$DB" -f "$ROOT/supabase/tests/two_stage_approval.pg.sql" 2>&1 | grep -v "^NOTICE\|^DETAIL\|NOTICE:\|drop cascades\|^$" | tee "$TMP/report"
 grep -q "ERROR" "$TMP/report" && exit 1
 echo "---- invitations and program scoping (real PostgreSQL) ----"
 $P -d "$DB" -f "$ROOT/supabase/tests/account_invitations.pg.sql" 2>&1 | grep -v "^NOTICE\|^DETAIL\|NOTICE:\|drop cascades\|^$" | tee "$TMP/report2"
-grep -q "ERROR" "$TMP/report2" && exit 1 || exit 0
+grep -q "ERROR" "$TMP/report2" && exit 1
+echo "---- multi-course submissions (real PostgreSQL) ----"
+$P -d "$DB" -f "$ROOT/supabase/tests/multi_course_submissions.pg.sql" 2>&1 | grep -v "^NOTICE\|^DETAIL\|NOTICE:\|drop cascades\|^$" | tee "$TMP/report3"
+grep -q "ERROR" "$TMP/report3" && exit 1 || exit 0

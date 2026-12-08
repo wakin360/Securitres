@@ -126,6 +126,11 @@ function makeRpcClient(result) {
         calls.push({ name, args });
         return result;
       },
+      // Single-course letters: the grouping lookup finds no submission.
+      from: () => {
+        const builder = { select: () => builder, eq: () => builder, maybeSingle: async () => ({ data: null, error: null }) };
+        return builder;
+      },
     },
   };
 }
@@ -501,7 +506,7 @@ test('notification endpoint claims as the signed-in reviewer and sends the final
 
 test('Dean approval in the UI routes to the Professor without emailing the student; final decisions do email', () => {
   assert.match(app, /const routedToProfessor = result\?\.status === 'dean_approved'/);
-  assert.match(app, /if \(!routedToProfessor\) \{\s*setDeanNotificationStates[\s\S]*?void deliverStudentDecisionNotification\(letterId\);/);
+  assert.match(app, /if \(!routedToProfessor\) \{[\s\S]*?setDeanNotificationStates[\s\S]*?for \(const id of decidedIds\) void deliverStudentDecisionNotification\(id\);/);
   assert.match(app, /await submitProfessorDecision\(\{ letterId, decision, comment: decisionComment \}\)/);
   assert.match(app, /void deliverProfessorStudentNotification\(letterId\)/);
   assert.match(app, /professorDetail\?\.status !== 'dean_approved'/);

@@ -5,6 +5,8 @@ import { getProfileForUser, profileRoles } from './services/profile.js';
 import {
   StudentLetterSubmissionError,
   createStudentLetterWithEvidence,
+  createStudentSubmissionWithEvidence,
+  maximumSubmissionCourses,
   getStudentCourses,
   getStudentLetterDetails,
   getStudentLetters,
@@ -163,6 +165,7 @@ function toStudentLetterView(letter, profile, authUser) {
     status: letterStatusLabel(letter.status),
     comment: letter.dean_comment || '',
     professorComment: letter.professor_comment || '',
+    submissionId: letter.submission_id || null,
   };
 }
 
@@ -444,6 +447,8 @@ export default function App() {
   const [studentSelectedCourseId, setStudentSelectedCourseId] = useState('');
   // Course-first selection: the course (code + name) is chosen first, then one of its offerings' Professors.
   const [studentSelectedCourseKey, setStudentSelectedCourseKey] = useState('');
+  // Additional courses of a multi-course submission: [{ key, offeringId, professorId }].
+  const [studentExtraCourses, setStudentExtraCourses] = useState([]);
   const [studentLetters, setStudentLetters] = useState([]);
   const [studentLettersStatus, setStudentLettersStatus] = useState('idle');
   const [studentLettersError, setStudentLettersError] = useState('');
@@ -637,6 +642,7 @@ export default function App() {
       setStudentSelectedProfessorId('');
       setStudentSelectedCourseId('');
       setStudentSelectedCourseKey('');
+      setStudentExtraCourses([]);
       setStudentLetters([]);
       setStudentLettersStatus('idle');
       setStudentLettersError('');
@@ -649,6 +655,7 @@ export default function App() {
     setStudentSelectedProfessorId('');
     setStudentSelectedCourseId('');
     setStudentSelectedCourseKey('');
+    setStudentExtraCourses([]);
     setStudentLetters([]);
     setStudentLettersStatus('loading');
     setStudentLettersError('');
@@ -1236,7 +1243,11 @@ export default function App() {
   async function decideDeanLetter(decision) {
     if (profileRole !== 'dean' || deanDetail?.status !== 'pending' || deanDecisionBusy) return;
     const label = decision === 'approved' ? 'approve' : 'disapprove';
-    if (!window.confirm(`Confirm that you want to ${label} this excuse letter? This decision cannot be changed.`)) return;
+    const groupedCount = deanDetail.submission_id
+      ? deanLetters.filter((letter) => letter.submission_id === deanDetail.submission_id && letter.status === 'pending').length
+      : 1;
+    const target = groupedCount > 1 ? `this submission (${groupedCount} courses)` : 'this excuse letter';
+    if (!window.confirm(`Confirm that you want to ${label} ${target}? This decision cannot be changed.`)) return;
 
     const letterId = deanDetail.id;
     const requestId = deanDetailRequestId.current;
@@ -1253,19 +1264,28 @@ export default function App() {
         ? { ...current, ...result }
         : current);
       const routedToProfessor = result?.status === 'dean_approved';
+      const decidedCount = Array.isArray(result?.letters) ? result.letters.length : 1;
       setDeanDecisionSuccess(routedToProfessor
-        ? 'Letter approved and sent to the assigned Professor for the final decision. The student has not been notified yet.'
-        : `Letter ${decision}. The decision has been recorded.`);
+        ? (decidedCount > 1
+          ? `Submission approved. Each of its ${decidedCount} courses was sent to its own Professor for the final decision. The student has not been notified yet.`
+          : 'Letter approved and sent to the assigned Professor for the final decision. The student has not been notified yet.')
+        : (decidedCount > 1
+          ? `Submission ${decision} for all ${decidedCount} courses. The decision has been recorded.`
+          : `Letter ${decision}. The decision has been recorded.`));
       setDeanRefreshVersion((version) => version + 1);
       showToast(routedToProfessor ? 'Letter sent to the Professor.' : `Letter ${decision}.`);
 
       // Only a final decision notifies the Student. A Dean approval is intermediate.
       if (!routedToProfessor) {
+        // A rejected multi-course submission notifies the Student once per course letter.
+        const decidedIds = Array.isArray(result?.letters) && result.letters.length
+          ? result.letters.map((letter) => letter.id)
+          : [letterId];
         setDeanNotificationStates((current) => ({
           ...current,
-          [letterId]: { status: 'sending', message: 'Sending the student email…' },
+          ...Object.fromEntries(decidedIds.map((id) => [id, { status: 'sending', message: 'Sending the student email…' }])),
         }));
-        void deliverStudentDecisionNotification(letterId);
+        for (const id of decidedIds) void deliverStudentDecisionNotification(id);
       }
 
       try {
@@ -1540,6 +1560,18 @@ export default function App() {
       setStudentSubmitError('Choose a course taught by the selected Professor in which you are enrolled.');
       return;
     }
+    if (studentExtraCourses.some((row) => !row.offeringId || !row.professorId)) {
+      setStudentSubmitError('Choose a course and its Professor for every added course, or remove the empty row.');
+      return;
+    }
+    const selections = [
+      { courseId, professorId },
+      ...studentExtraCourses.map((row) => ({ courseId: row.offeringId, professorId: row.professorId })),
+    ];
+    if (new Set(selections.map((selection) => selection.courseId)).size !== selections.length) {
+      setStudentSubmitError('Each course can only be chosen once.');
+      return;
+    }
     if (!professorId || !courseId || !studentSection || !absenceStart || !absenceEnd || !reason || !parentGuardianPhone) {
       setStudentSubmitError('Complete the Professor, course, your section, absence dates, reason, and parent/guardian phone fields.');
       return;
@@ -1572,8 +1604,37 @@ export default function App() {
     }
 
     setStudentSubmitting(true);
-    setStudentSubmitProgress('Creating your excuse letter…');
+    setStudentSubmitProgress(selections.length > 1 ? `Creating your excuse letter for ${selections.length} courses…` : 'Creating your excuse letter…');
     try {
+      if (selections.length > 1) {
+        const submission = await createStudentSubmissionWithEvidence({
+          programId: profile.program_id,
+          selections,
+          studentSection,
+          absenceStart,
+          absenceEnd,
+          reason,
+          parentGuardianPhone,
+          enrolledCourses: studentCourses,
+          evidenceFiles: studentSubmissionFiles,
+          onEvidenceProgress: (current, total) => {
+            setStudentSubmitProgress(`Uploading evidence ${current} of ${total}…`);
+          },
+        });
+        setStudentLetters((current) => [...submission.letters, ...current]);
+        setStudentLettersStatus('ready');
+        form.reset();
+        setStudentSelectedProfessorId('');
+        setStudentSelectedCourseId('');
+        setStudentSelectedCourseKey('');
+        setStudentExtraCourses([]);
+        setStudentSubmissionFiles([]);
+        setStudentSubmissionFileError('');
+        setStudentSubmitProgress('');
+        navigate('letters');
+        showToast(`Your excuse letter was submitted for ${submission.letters.length} courses.`);
+        return;
+      }
       const createdLetter = await createStudentLetterWithEvidence({
         programId: profile.program_id,
         courseId,
@@ -1595,6 +1656,7 @@ export default function App() {
       setStudentSelectedProfessorId('');
       setStudentSelectedCourseId('');
       setStudentSelectedCourseKey('');
+      setStudentExtraCourses([]);
       setStudentSubmissionFiles([]);
       setStudentSubmissionFileError('');
       setStudentSubmitProgress('');
@@ -1604,13 +1666,16 @@ export default function App() {
         : 'Your excuse letter was submitted for review.');
     } catch (error) {
       if (error instanceof StudentLetterSubmissionError) {
-        setStudentLetters((current) => [error.letter, ...current.filter((letter) => letter.id !== error.letter.id)]);
+        const createdLetters = error.letters || [error.letter];
+        const createdIds = new Set(createdLetters.map((letter) => letter.id));
+        setStudentLetters((current) => [...createdLetters, ...current.filter((letter) => !createdIds.has(letter.id))]);
         setStudentLettersStatus('ready');
         setStudentSubmissionNotice(error.message);
         form.reset();
         setStudentSelectedProfessorId('');
         setStudentSelectedCourseId('');
         setStudentSelectedCourseKey('');
+        setStudentExtraCourses([]);
         setStudentSubmissionFiles([]);
         setStudentSubmissionFileError('');
         navigate('letters');
@@ -1907,6 +1972,29 @@ export default function App() {
                   <div className="form-section"><h2 className="section-title">Class and absence</h2><div className="form-grid">
                     <div className="field full"><label htmlFor="course-key">Enrolled course *</label><select id="course-key" required value={studentSelectedCourseKey} onChange={(event) => { const key = event.target.value; const offerings = getProfessorOfferingsForStudentCourse(studentCourses, key); const only = offerings.length === 1 ? offerings[0] : null; setStudentSelectedCourseKey(key); setStudentSelectedCourseId(only ? only.offering_id : ''); setStudentSelectedProfessorId(only ? only.professor_id : ''); }} disabled={!profile?.program_id || studentCoursesStatus !== 'ready' || studentCourseChoices.length === 0 || studentSubmitting}><option value="">{studentCoursesStatus === 'loading' ? 'Loading your enrolled courses…' : studentCoursesStatus === 'error' ? 'Courses could not be loaded' : studentCourseChoices.length === 0 ? 'No enrolled courses in your program' : 'Choose an enrolled course'}</option>{studentCourseChoices.map((course) => <option key={course.key} value={course.key}>{course.course_code} · {course.course_name}</option>)}</select></div>
                     <div className="field full"><label htmlFor="recipient-professor-id">Professor *</label><select id="recipient-professor-id" name="courseId" required value={studentSelectedCourseId} onChange={(event) => { const offering = professorOfferingsForSelectedCourse.find((item) => item.offering_id === event.target.value); setStudentSelectedCourseId(offering ? offering.offering_id : ''); setStudentSelectedProfessorId(offering ? offering.professor_id : ''); }} disabled={!profile?.program_id || studentCoursesStatus !== 'ready' || !studentSelectedCourseKey || professorOfferingsForSelectedCourse.length === 0 || studentSubmitting}><option value="">{!studentSelectedCourseKey ? 'Choose a course first' : professorOfferingsForSelectedCourse.length === 0 ? 'No Professor is assigned to this course' : 'Choose the Professor'}</option>{professorOfferingsForSelectedCourse.map((offering) => <option key={offering.offering_id} value={offering.offering_id}>{offering.label}</option>)}</select><input type="hidden" name="professorId" value={studentSelectedProfessorId} /></div>
+                    {studentExtraCourses.map((row, index) => {
+                      const usedKeys = new Set([studentSelectedCourseKey, ...studentExtraCourses.filter((_, other) => other !== index).map((item) => item.key)].filter(Boolean));
+                      const offerings = getProfessorOfferingsForStudentCourse(studentCourses, row.key);
+                      const updateRow = (patch) => setStudentExtraCourses((current) => current.map((item, other) => (other === index ? { ...item, ...patch } : item)));
+                      return (
+                        <div className="field full extra-course-row" key={`extra-${index}`}>
+                          <label htmlFor={`extra-course-key-${index}`}>Additional course {index + 2}</label>
+                          <select id={`extra-course-key-${index}`} value={row.key} disabled={studentSubmitting} onChange={(event) => { const key = event.target.value; const options = getProfessorOfferingsForStudentCourse(studentCourses, key); const only = options.length === 1 ? options[0] : null; updateRow({ key, offeringId: only ? only.offering_id : '', professorId: only ? only.professor_id : '' }); }}>
+                            <option value="">Choose an enrolled course</option>
+                            {studentCourseChoices.filter((course) => course.key === row.key || !usedKeys.has(course.key)).map((course) => <option key={course.key} value={course.key}>{course.course_code} · {course.course_name}</option>)}
+                          </select>
+                          <label htmlFor={`extra-professor-${index}`}>Professor for this course</label>
+                          <select id={`extra-professor-${index}`} value={row.offeringId} disabled={studentSubmitting || !row.key || offerings.length === 0} onChange={(event) => { const offering = offerings.find((item) => item.offering_id === event.target.value); updateRow({ offeringId: offering ? offering.offering_id : '', professorId: offering ? offering.professor_id : '' }); }}>
+                            <option value="">{!row.key ? 'Choose a course first' : 'Choose the Professor'}</option>
+                            {offerings.map((offering) => <option key={offering.offering_id} value={offering.offering_id}>{offering.label}</option>)}
+                          </select>
+                          <button className="secondary" type="button" disabled={studentSubmitting} onClick={() => setStudentExtraCourses((current) => current.filter((_, other) => other !== index))}>Remove this course</button>
+                        </div>
+                      );
+                    })}
+                    {studentSelectedCourseKey && studentExtraCourses.length + 1 < Math.min(maximumSubmissionCourses, studentCourseChoices.length) && (
+                      <div className="field full"><button className="secondary" type="button" disabled={studentSubmitting} onClick={() => setStudentExtraCourses((current) => [...current, { key: '', offeringId: '', professorId: '' }])}>+ Add another course</button><p className="field-hint">Absent from several classes for the same reason? Add each course here. One letter is created per course, the Dean reviews them together, and each Professor decides for their own course.</p></div>
+                    )}
                     <div className="field full"><label htmlFor="student-section">Your section *</label><input id="student-section" name="studentSection" type="text" required maxLength={40} placeholder="For example, IT 1A" disabled={!profile?.program_id || studentSubmitting} /></div>
                     {studentCoursesStatus === 'error' && <div className="field full"><p className="student-data-error" role="alert">{studentCoursesError}</p><button className="secondary" type="button" onClick={() => setStudentRefreshVersion((version) => version + 1)}>Retry course loading</button></div>}
                     {studentCoursesStatus === 'ready' && studentCourseChoices.length === 0 && <p className="field-hint full">You are not enrolled in any course of your academic program yet. Ask your Professor to enroll you.</p>}
@@ -2024,6 +2112,15 @@ export default function App() {
                   </p>
                 )}
               </div>
+              {deanDetail?.submission_id && deanDetailStatus === 'ready' && (() => {
+                const courses = deanLetters.filter((letter) => letter.submission_id === deanDetail.submission_id);
+                return (
+                  <p className="field-hint submission-note" role="note">
+                    Multi-course submission ({courses.length} courses: {courses.map((letter) => letter.course?.course_code || 'Course').join(', ')}).
+                    {deanDetail.status === 'pending' ? ' Your decision applies to every course of it that is still pending; after approval each course goes to its own Professor.' : ''}
+                  </p>
+                );
+              })()}
               {deanDetail?.status === 'pending' && deanDetailStatus === 'ready'
                 ? <div className="modal-actions dean-decision-actions">
                     <div className="comment-field"><label htmlFor="dean-decision-comment">Optional decision comment</label><textarea id="dean-decision-comment" placeholder="Add a note for the student" value={decisionComment} onChange={(event) => setDecisionComment(event.target.value)} disabled={deanDecisionBusy} /></div>
@@ -2097,6 +2194,7 @@ export default function App() {
               </div>
               {activeLetter.comment && <div className="comment-box"><strong>Dean’s comment</strong><br />{activeLetter.comment}</div>}
               {activeLetter.professorComment && <div className="comment-box"><strong>Professor’s comment</strong><br />{activeLetter.professorComment}</div>}
+              {activeLetter.submissionId && <p className="field-hint submission-note">Part of a multi-course submission: {studentLetters.filter((letter) => letter.submission_id === activeLetter.submissionId).map((letter) => letter.course_offerings ? letter.course_offerings.course_code : 'Course').join(', ')}. Each course is decided separately by its Professor.</p>}
 
               </div>
               <div className="modal-actions"><button className="secondary" onClick={closeLetter} type="button">Close</button><span className="modal-hint">{activeLetter.status === 'Awaiting Professor' ? 'Approved by the Dean; awaiting the assigned Professor’s final decision' : activeLetter.status === 'Approved' ? 'Approved by the Dean and the assigned Professor' : activeLetter.status === 'Pending' ? 'Awaiting Dean review' : 'See the comment above for next steps'}</span></div>

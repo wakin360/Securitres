@@ -22,7 +22,9 @@ BEGIN
     (PA, 'prof-a@example.invalid', now()), (PX, 'prof-x@example.invalid', now());
   UPDATE public.profiles SET role = 'professor', full_name = 'Invite Prof A' WHERE id = PA;
   UPDATE public.profiles SET role = 'professor', full_name = 'Invite Prof X' WHERE id = PX;
-  PERFORM harness.as_user(D);
+  -- Grants are made through the same function as before, as the database owner acting for
+  -- Dean D (EXECUTE was moved to the developer admin page by 20261206191106).
+  PERFORM set_config('request.jwt.claim.sub', D::text, true);
   PERFORM public.grant_professor_program_authorization(PA, v_a);
   PERFORM public.grant_professor_program_authorization(PA, v_b);
   PERFORM harness.as_owner();
@@ -198,7 +200,8 @@ BEGIN
   -- The inviting Professor loses program authorization before the Student registers
   PERFORM harness.as_user(PA);
   PERFORM * FROM public.create_student_invitation(harness.h('t12'), 'arch@example.invalid', harness.prog('BS Architecture'));
-  PERFORM harness.as_user(D);
+  PERFORM harness.as_owner();
+  PERFORM set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000d1', true);
   PERFORM public.revoke_professor_program_authorization(PA, harness.prog('BS Architecture'));
   PERFORM harness.as_owner();
   PERFORM harness.new_auth_user(U5, 'arch@example.invalid', (SELECT id FROM public.account_invitations WHERE token_hash = harness.h('t12')));
@@ -206,7 +209,7 @@ BEGIN
   PERFORM harness.expect_error('[REG7] completion re-checks the inviter''s program authorization',
     format('select public.complete_account_invitation(%L, %L, harness.env(''n''), harness.env(''s''), %L, harness.env(''p''))', harness.h('t12'), U5, repeat('d', 64)), '42501');
   PERFORM harness.as_owner();
-  PERFORM harness.as_user(D);
+  PERFORM set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000d1', true);
   PERFORM public.grant_professor_program_authorization(PA, harness.prog('BS Architecture'));
   PERFORM harness.as_owner();
 
@@ -225,9 +228,11 @@ BEGIN
   PERFORM harness.check('[PINV2] the invitee becomes a Professor with an encrypted name (role from the invitation)',
     v_res ->> 'role' = 'professor'
     AND (SELECT role = 'professor' AND full_name_envelope IS NOT NULL AND full_name IS NULL AND program_id IS NULL FROM public.profiles WHERE id = U6));
-  PERFORM harness.check('[PINV3] there is no path to the Dean role: the role check allows only student/professor invitations',
-    (SELECT pg_get_constraintdef(oid) LIKE '%''student''%''professor''%' AND pg_get_constraintdef(oid) NOT LIKE '%dean%'
-       FROM pg_constraint WHERE conname = 'account_invitations_role_check'));
+  -- Dean invitations exist since 20261206200441, but only developers can issue them; a
+  -- Professor's (or anyone's) client session cannot.
+  PERFORM harness.check('[PINV3] Dean invitations are developer-only: no client role can execute the Professor/Dean invitation RPCs',
+    NOT has_function_privilege('authenticated', 'public.create_professor_invitation(text,text)', 'execute')
+    AND NOT has_function_privilege('anon', 'public.create_professor_invitation(text,text)', 'execute'));
   PERFORM harness.as_user(U6);
   PERFORM harness.expect_error('[PINV3] a new Professor cannot change their own role',
     format($q$update public.profiles set role = 'dean' where id = %L$q$, U6), '42501');
