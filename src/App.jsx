@@ -193,6 +193,30 @@ function toDeanLetterView(letter) {
   };
 }
 
+// The Dean decides a multi-course submission once, so it is listed and counted once: one row
+// per submission, naming every course. The row opens a pending course letter when there is one.
+function groupDeanLetterViews(letters) {
+  const groups = new Map();
+  for (const letter of letters) {
+    const key = letter.submission_id || letter.id;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(letter);
+  }
+  return [...groups.values()].map((members) => {
+    const view = toDeanLetterView(members.find((letter) => letter.status === 'pending') || members[0]);
+    if (members.length < 2) return view;
+    const professors = [...new Set(members.map((letter) => letter.course?.professor?.full_name).filter(Boolean))];
+    const statuses = [...new Set(members.map((letter) => letterStatusLabel(letter.status)))];
+    return {
+      ...view,
+      course: `${members.map((letter) => letter.course?.course_code || 'Course').join(', ')} · ${members.length} courses`,
+      professor: professors.join(', ') || 'Not assigned',
+      status: statuses.length === 1 ? statuses[0] : 'Mixed',
+      courseCount: members.length,
+    };
+  });
+}
+
 function toProfessorLetterView(letter) {
   const course = letter.course;
   return {
@@ -542,7 +566,7 @@ export default function App() {
   const visibleLetters = profileRole === 'student'
     ? studentLetters.map((letter) => toStudentLetterView(letter, profile, authUser))
     : profileRole === 'dean'
-      ? deanLetters.map(toDeanLetterView)
+      ? groupDeanLetterViews(deanLetters)
       : profileRole === 'professor'
       ? professorLetters.map(toProfessorLetterView)
       : letters;
@@ -1288,7 +1312,8 @@ export default function App() {
 
       // Only a final decision notifies the Student. A Dean approval is intermediate.
       if (!routedToProfessor) {
-        // A rejected multi-course submission notifies the Student once per course letter.
+        // A rejected multi-course submission sends the Student one email that lists every
+        // course; the server records it against each course letter of the submission.
         const decidedIds = Array.isArray(result?.letters) && result.letters.length
           ? result.letters.map((letter) => letter.id)
           : [letterId];
@@ -1296,7 +1321,7 @@ export default function App() {
           ...current,
           ...Object.fromEntries(decidedIds.map((id) => [id, { status: 'sending', message: 'Sending the student email…' }])),
         }));
-        for (const id of decidedIds) void deliverStudentDecisionNotification(id);
+        void deliverStudentDecisionNotification(letterId, decidedIds);
       }
 
       try {
@@ -1330,27 +1355,28 @@ export default function App() {
     await deliverStudentDecisionNotification(letterId);
   }
 
-  async function deliverStudentDecisionNotification(letterId) {
+  async function deliverStudentDecisionNotification(letterId, letterIds = [letterId]) {
+    const forEachLetter = (state) => Object.fromEntries(letterIds.map((id) => [id, state]));
     try {
       const notification = await sendStudentDecisionNotification(letterId);
       setDeanNotificationStates((current) => ({
         ...current,
-        [letterId]: notification.inProgress
+        ...forEachLetter(notification.inProgress
           ? { status: 'in_progress', message: 'The student email is already being processed. You can check again shortly.' }
           : {
             status: 'sent',
             message: notification.alreadySent
               ? 'The student email was already sent.'
               : 'The student email was sent.',
-          },
+          }),
       }));
     } catch (error) {
       setDeanNotificationStates((current) => ({
         ...current,
-        [letterId]: {
+        ...forEachLetter({
           status: 'failed',
           message: error.message || 'The decision was saved, but the student email could not be sent.',
-        },
+        }),
       }));
     }
   }
